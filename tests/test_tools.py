@@ -1,6 +1,7 @@
 """The commands as a shell sees them, with fake runners in place of the models."""
 import http.server
 import json
+import math
 import os
 import pathlib
 import signal
@@ -60,9 +61,17 @@ class Span(socketserver.StreamRequestHandler):
 
 class Embed(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        texts = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
-        body = json.dumps({"embeddings": [[t.count("hot"), 1] for t in texts]}).encode()
-        self.send_response(200)
+        ask = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/generate":
+            a, b = ask["prompt"].split("user\n")[1].split("<|im_end|>")[0].split("\n")
+            both = {x.split()[-1] for x in (a, b)}
+            p = 0.99 if both == {"twin"} else 0.01 if "alien" in both else 0.5
+            top = [{"token": "yes", "logprob": math.log(p)}, {"token": "no", "logprob": math.log(1 - p)}]
+            got = {"logprobs": [{"top_logprobs": top}]}
+        else:
+            got = {"embeddings": [[t.count("hot"), 1] for t in ask["input"]]}
+        body = json.dumps(got).encode()
+        self.send_response(404 if ask["model"] == "missing" else 200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -84,7 +93,7 @@ class Runners(unittest.TestCase):
         fake.parent.mkdir()
         fake.write_text(FAKE_JUDGE)
         fake.chmod(0o755)
-        cls.env = {**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}", "AIUTILS_SOCKET": path, "AIUTILS_NO_START": "1", "PYTHONDONTWRITEBYTECODE": "1",
+        cls.env = {**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}", "AIUTILS_SOCKET": path, "AIUTILS_NO_START": "1", "AIUTILS_JUDGE": "small", "PYTHONDONTWRITEBYTECODE": "1",
                    "OLLAMA_HOST": f"127.0.0.1:{cls.servers[1].server_port}"}
 
     @classmethod
@@ -217,6 +226,17 @@ class Tools(Runners):
             code, out, err = self.sh("./suniq", text, **env)
             self.assertEqual((code, out), (2, b"BREAK 1\nx\n"))
             self.assertRegex(err, "rules only|no answer from classif")
+
+    def test_suniq_fast_asks_only_the_small_judge(self):
+        for text, want in (("BREAK twin\nmy twin\n", b"BREAK twin\n"), ("BREAK alien\nmy alien\n", b"BREAK alien\nmy alien\n"),
+                           ("BREAK full\nis full\n", b"BREAK full\nis full\n")):
+            self.assertEqual(self.sh("./suniq --fast", text), (0, want, ""), text)
+        self.assertEqual(self.sh("./suniq --fast -t 0.4", "a full\nis full\n")[1], b"a full\n")
+
+    def test_suniq_fast_without_its_model_exits_2(self):
+        code, out, err = self.sh("./suniq --fast", "a twin\nmy twin\n", AIUTILS_JUDGE="missing")
+        self.assertEqual((code, out), (2, b"a twin\nmy twin\n"))
+        self.assertIn("rules only", err)
 
     def test_suniq_says_when_the_judge_left_pairs_out(self):
         code, out, err = self.sh("./suniq", "a full\nis full\nSLOW full\n")

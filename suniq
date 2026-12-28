@@ -5,8 +5,9 @@
     suniq --diff app.log              what exact rules alone would have missed
 
 Three steps, cheapest first. Rules join lines that differ only in times, ids
-and numbers. Closeness of meaning picks which of the rest might match. classif
-reads each such pair and decides. The input needs no sorting first.
+and numbers. Closeness of meaning picks which of the rest might match. A model
+reads each such pair and decides: classif, or with --fast a smaller one that
+is quicker and leaves more lines apart. The input needs no sorting first.
 
 Prints the input's own lines, unchanged: the first of each group, in input
 order. Exit: 0, or 2 on error or when the judge did not answer for every pair; what
@@ -14,6 +15,7 @@ is known by then still prints."""
 import argparse
 import collections
 import json
+import os
 import re
 import subprocess
 import sys
@@ -25,6 +27,10 @@ CLOSE = 0.75    # below this a pair is not worth a question
 ROUNDS = 3      # how many earlier lines each line may be compared with
 QUESTION = ("Do line A and line B report the same problem or event, so that one of them is enough to know about both? "
             "Different numbers, ids or wording do not matter. A different cause, component or outcome does.")
+# A 0.6B model trained on classif's answers. Its question and text must stay as in
+# training. At SURE it joined 1% of the different pairs in validation.
+SMALL = os.environ.get("AIUTILS_JUDGE", "same-v1:0.6b")
+SURE = 0.91
 # A number that is the message stays: exit code 1 is not exit code 0, and the
 # status in an access log follows a closing quote.
 NUMBER = re.compile(r"""(?P<keep>(?:\b(?:status|code|exit|exited|error|errno|signal|returned|http)\b[^\w\n]{0,3}|"[ ])-?\d{1,3}\b)
@@ -36,7 +42,19 @@ def template(line):
     return " ".join(NUMBER.sub(lambda m: m["keep"] or "#", line).split())
 
 
-def judged(pairs):
+def by_small(pairs):
+    """p(same) for each (line, line), from the small judge."""
+    out = []
+    for n, (a, b) in enumerate(pairs):
+        if n % 50 == 0 and sys.stderr.isatty():
+            print(f"\r\033[Ksuniq: comparing {n} of {len(pairs)} pairs", end="", file=sys.stderr, flush=True)
+        out.append(model.yes(SMALL, QUESTION, f"{a[:300]}\n{b[:300]}"))
+    if pairs and sys.stderr.isatty():
+        print("\r\033[K", end="", file=sys.stderr, flush=True)
+    return out
+
+
+def by_classif(pairs):
     """p(same) for each (line, line), from classif; None where it has none.
     classif gives each question 15 seconds, and loading its model can take
     longer, so what the first pass left out is asked once more."""
@@ -63,10 +81,10 @@ def judged(pairs):
     return [p.get(x) for x in items]
 
 
-def join(firsts, group, joined, min_p):
+def join(firsts, group, joined, judge, min_p):
     """Point group[i] at the earlier entry that says the same as i. Each round
     asks about the closest earlier line of a group not asked about yet. Returns
-    how many pairs classif gave no answer for."""
+    how many pairs the judge gave no answer for."""
     vectors = model.embeddings([f"task: clustering | query: {t}" for t, _ in firsts], "embeddinggemma")
     close = []
     for i, v in enumerate(vectors):
@@ -79,7 +97,7 @@ def join(firsts, group, joined, min_p):
             if group[i] == i and (j := next((j for j in near if root(group, j) not in asked[i]), None)) is not None:
                 asked[i].add(root(group, j))
                 ask.append((i, j))
-        answers = judged([(firsts[j][1], firsts[i][1]) for i, j in ask])
+        answers = judge([(firsts[j][1], firsts[i][1]) for i, j in ask])
         for (i, j), p in zip(ask, answers):
             unanswered += p is None
             if p is not None and p >= min_p and root(group, j) != i:
@@ -104,10 +122,12 @@ def main():
     ap.add_argument("-u", "--unique", action="store_true", help="only lines that nothing else matches")
     ap.add_argument("--group", action="store_true", help="print all lines, an empty line between groups")
     ap.add_argument("--diff", action="store_true", help="only what the model joined and the rules did not: p, then both lines")
-    ap.add_argument("-t", "--min-p", type=float, default=0.7, metavar="P", help="join lines when classif is at least this sure "
-                    "(default: %(default)s); a wrong join hides a problem, a missed one only repeats it")
+    ap.add_argument("-t", "--min-p", type=float, metavar="P", help="join lines when the judge is at least this sure "
+                    f"(default: 0.7, with --fast {SURE}); a wrong join hides a problem, a missed one only repeats it")
+    ap.add_argument("--fast", action="store_true", help="ask the small judge same-v1 in place of classif")
     ap.add_argument("--rules", action="store_true", help="exact rules alone, no model")
     a = ap.parse_args()
+    min_p = a.min_p if a.min_p is not None else SURE if a.fast else 0.7
     lines = [x for _, fd in shell.inputs(a.files) for x in "".join(shell.blocks(fd)).removesuffix("\n").split("\n")]
     members = collections.defaultdict(list)
     for x in lines:
@@ -117,7 +137,7 @@ def main():
     group, joined, broken = list(range(len(firsts))), [], None
     if not a.rules and len(firsts) > 1:
         try:
-            if missing := join(firsts, group, joined, a.min_p):
+            if missing := join(firsts, group, joined, by_small if a.fast else by_classif, min_p):
                 broken = f"incomplete, {missing} pairs got no answer from classif and stay apart"
         except (OSError, RuntimeError) as e:
             broken = f"rules only, the model is not available: {e}"

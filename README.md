@@ -23,7 +23,7 @@ pii -q draft.md && echo "do not post this"        # exit 0 found, 1 nothing, 2 e
 
 Neither side is enough. In `examples/mail.txt` the rules find 4 of 10 items, the ones with a fixed form. The model adds the names, the street, the local phone number and the birthday. The rules check the model in turn: a guess that cannot be an e-mail address is dropped, and a card number whose checksum fails is `disputed`.
 
-`suniq` works the same way. Rules join lines that differ only in times, ids and numbers. Closeness of meaning picks the pairs worth a question, and `classif` decides each one. Closeness alone cannot: "connection refused" and "wrong password" are close in topic and are different problems.
+`suniq` works the same way. Rules join lines that differ only in times, ids and numbers. Closeness of meaning picks the pairs worth a question, and `classif` decides each one. Closeness alone cannot: "connection refused" and "wrong password" are close in topic and are different problems. With `--fast` a 0.6B model trained on `classif`'s answers decides instead. It takes 1.3 GB of memory where classif's model takes 8, and it leaves more lines apart. It learned from one machine's private logs, so its weights are not published.
 
 `pii` misses things. Read the text yourself before you publish it.
 

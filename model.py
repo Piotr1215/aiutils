@@ -2,6 +2,7 @@
 cannot, started when it is not running. The tools stay plain Python that starts
 at once, and a runner can change without touching them."""
 import json
+import math
 import os
 import pathlib
 import socket
@@ -80,19 +81,33 @@ def ask(text, labels, threshold):
     return [tuple(x) for x in answer["spans"]]
 
 
-def embeddings(texts, name):
-    """One vector of length 1 per text, from Ollama."""
+def ollama(path, body):
+    """The parsed answer of one Ollama call."""
     host = os.environ.get("OLLAMA_HOST") or "127.0.0.1:11434"
     url = host if "://" in host else f"http://{host}"
-    out = []
-    for i in range(0, len(texts), 128):
-        body = json.dumps({"model": name, "input": texts[i:i + 128], "keep_alive": "60s"}).encode()
-        req = urllib.request.Request(f"{url}/api/embed", body, {"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                out += json.load(r)["embeddings"]
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"Ollama: {e.read().decode(errors='replace').strip()}") from e
-        except urllib.error.URLError as e:
-            raise RuntimeError(f"Ollama does not answer at {url}: {e.reason}") from e
-    return out
+    req = urllib.request.Request(f"{url}{path}", json.dumps({**body, "keep_alive": "60s"}).encode(),
+                                 {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Ollama: {e.read().decode(errors='replace').strip()}") from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Ollama does not answer at {url}: {e.reason}") from e
+
+
+def embeddings(texts, name):
+    """One vector of length 1 per text, from Ollama."""
+    return [v for i in range(0, len(texts), 128)
+            for v in ollama("/api/embed", {"model": name, "input": texts[i:i + 128]})["embeddings"]]
+
+
+def yes(name, question, text):
+    """p(yes) from a fine-tuned Qwen3 that answers question about text with one
+    token. The prompt is the one it was trained on, so Ollama adds nothing."""
+    prompt = (f"<|im_start|>system\n{question}<|im_end|>\n<|im_start|>user\n{text}<|im_end|>\n"
+              "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    got = ollama("/api/generate", {"model": name, "prompt": prompt, "raw": True, "stream": False, "logprobs": True,
+                                   "top_logprobs": 20, "options": {"temperature": 0, "num_predict": 1}})
+    p = {t["token"]: t["logprob"] for t in got["logprobs"][0]["top_logprobs"]}
+    return 1 / (1 + math.exp(p.get("no", -50.0) - p.get("yes", -50.0)))
