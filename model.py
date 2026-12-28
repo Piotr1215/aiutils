@@ -94,6 +94,8 @@ def ollama(path, body=None, timeout=120):
         raise RuntimeError(f"Ollama: {e.read().decode(errors='replace').strip()}") from e
     except urllib.error.URLError as e:
         raise RuntimeError(f"Ollama does not answer at {url}: {e.reason}") from e
+    except TimeoutError:
+        raise RuntimeError(f"Ollama at {url} gave no answer in {timeout} seconds, it may be busy with another model") from None
 
 
 def embeddings(texts, name):
@@ -102,12 +104,16 @@ def embeddings(texts, name):
             for v in ollama("/api/embed", {"model": name, "input": texts[i:i + 128]})["embeddings"]]
 
 
+def prompt(question, text):
+    """What the small judge reads, in training (suniq-train) and in use."""
+    return (f"<|im_start|>system\n{question}<|im_end|>\n<|im_start|>user\n{text}<|im_end|>\n"
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+
+
 def yes(name, question, text):
     """p(yes) from a fine-tuned Qwen3 that answers question about text with one
     token. The prompt is the one it was trained on, so Ollama adds nothing."""
-    prompt = (f"<|im_start|>system\n{question}<|im_end|>\n<|im_start|>user\n{text}<|im_end|>\n"
-              "<|im_start|>assistant\n<think>\n\n</think>\n\n")
-    got = ollama("/api/generate", {"model": name, "prompt": prompt, "raw": True, "stream": False, "logprobs": True,
+    got = ollama("/api/generate", {"model": name, "prompt": prompt(question, text), "raw": True, "stream": False, "logprobs": True,
                                    "top_logprobs": 20, "options": {"temperature": 0, "num_predict": 1}})
     p = {t["token"]: t["logprob"] for t in got["logprobs"][0]["top_logprobs"]}
     return 1 / (1 + math.exp(p.get("no", -50.0) - p.get("yes", -50.0)))

@@ -42,20 +42,25 @@ def template(line):
     return " ".join(NUMBER.sub(lambda m: m["keep"] or "#", line).split())
 
 
+def both(a, b):
+    """A pair as the small judge reads it, in training (suniq-train) and in use."""
+    return f"{a[:300]}\n{b[:300]}"
+
+
 def by_small(pairs):
     """p(same) for each (line, line), from the small judge."""
     out = []
     for n, (a, b) in enumerate(pairs):
         if n % 50 == 0 and sys.stderr.isatty():
             print(f"\r\033[Ksuniq: comparing {n} of {len(pairs)} pairs", end="", file=sys.stderr, flush=True)
-        out.append(model.yes(SMALL, QUESTION, f"{a[:300]}\n{b[:300]}"))
+        out.append(model.yes(SMALL, QUESTION, both(a, b)))
     if pairs and sys.stderr.isatty():
         print("\r\033[K", end="", file=sys.stderr, flush=True)
     return out
 
 
-def by_classif(pairs):
-    """p(same) for each (line, line), from classif; None where it has none.
+def by_classif(pairs, question=QUESTION):
+    """p(yes) to question for each (line, line), from classif; None where it has none.
     classif gives each question 15 seconds, and loading its model can take
     longer, so what the first pass left out is asked once more."""
     items = [f"Line A: {a[:600]}\nLine B: {b[:600]}" for a, b in pairs]
@@ -66,7 +71,7 @@ def by_classif(pairs):
             if sys.stderr.isatty():
                 print(f"\r\033[Ksuniq: comparing {i} of {len(todo)} pairs", end="", file=sys.stderr, flush=True)
             try:
-                r = subprocess.run(["classif", "each", "-j", QUESTION, *todo[i:i + 100]], capture_output=True, text=True,
+                r = subprocess.run(["classif", "each", "-j", question, *todo[i:i + 100]], capture_output=True, text=True,
                                    stdin=subprocess.DEVNULL, check=False)
             except FileNotFoundError:
                 raise RuntimeError("classif is not installed") from None

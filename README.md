@@ -27,6 +27,27 @@ Neither side is enough. In `examples/mail.txt` the rules find 4 of 10 items, the
 
 `pii` misses things. Read the text yourself before you publish it.
 
+## Teach suniq
+
+The small judge behind `--fast` is trained on pairs of lines with an answer each, so it can learn another idea of "the same" from yours. The command and its flags stay as they are.
+
+```bash
+journalctl --since -2days | suniq-pairs -k 5 > pairs.tsv        # classif answers each pair: same, different or ?
+$EDITOR pairs.tsv                                               # the answers are the definition, so correct them
+suniq-train my-judge pairs.tsv                                  # learns from them, and shows before and after
+journalctl -p err -n 500 | AIUTILS_JUDGE=my-judge suniq --fast -t 0.44 -c   # with the -t that suniq-train printed
+```
+
+Few lines of a real log say the same in other words, so for half of the training pairs a local model, `gemma4:e4b`, writes one of the two lines. That is the one place where a command here adds words, and `--no-reword` turns it off. Varied text matters more than many pairs. On one laptop, 1,300 training pairs drawn from 8,000 different lines ranked new pairs almost as well as the 9,300 behind `same-v1`, the judge `--fast` asks by default. The same number drawn from 800 lines did clearly worse, and 350 pairs were too few.
+
+`suniq-pairs -q` puts another question to `classif`, for example whether one support case would cover both tickets. `suniq-train` trains a LoRA add-on of 10 million weights for the 596 million of [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B), and keeps the pass that did best on the check pairs.
+
+The numbers at the end come from pairs kept out of the training. `-k` keeps whole programs out, which is the honest test. They say how often the judge agrees with the answers in the file, so they are as good as those answers. A wrong join hides a problem and a missed one only repeats it, so `suniq-train` also prints a `-t` at which about 2% of the different check pairs join. On other text it can be more: we saw 5%. Use that `-t`: a judge trained on few pairs is seldom sure enough for the default of 0.91.
+
+Look through the training pairs for a word or a form that gives the answer away, such as a date, a program or a customer. If every pair across two customers says `same`, the judge learns that and never reads the problem.
+
+`pairs.tsv` holds your lines, and the model has learned from them. Git ignores `*.tsv` here. Share neither unless you would share the lines.
+
 ## Cards
 
 `pii --card` prints what the model and the command around it can do together: versions, licenses, what the command adds, what was measured, what is weak and what nobody measured. `--card -j` prints the same as JSON, for a program that picks a tool. The figures belong to the named model versions. When Ollama has another version, the card says so, and a test fails when a tool's model changes and its card does not.
@@ -46,7 +67,9 @@ Needs Python 3.12, `uv`, Ollama and [classif](https://github.com/Piotr1215/class
 ```bash
 ollama pull embeddinggemma
 uvx --from huggingface_hub hf download fastino/gliner2-privacy-filter-PII-multi --revision bb79244e189b0b5ae62b0abe00922b5931800864
-ln -s "$PWD/pii" "$PWD/ssort" "$PWD/suniq" ~/.local/bin/
+ln -s "$PWD/pii" "$PWD/ssort" "$PWD"/suniq* ~/.local/bin/
 ```
+
+`suniq-pairs` also needs `ollama pull gemma4:e4b`. `suniq-train` needs an NVIDIA card with 4 GB free and `ollama pull qwen3:0.6b`. Its libraries and the model it starts from are fetched on the first run and take 8 GB of disk.
 
 Tests need no model: `python3 -m unittest discover -s tests`

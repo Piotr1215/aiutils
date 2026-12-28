@@ -1,0 +1,225 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = "==3.12.*"
+# dependencies = ["torch==2.8.0", "transformers==4.57.6", "peft==0.19.1"]
+# ///
+"""suniq-train: teach suniq's small judge what counts as the same.
+
+    journalctl --since -2days | suniq-pairs -k 5 > pairs.tsv     # read and correct it
+    suniq-train my-judge pairs.tsv
+    journalctl -p err -n 500 | AIUTILS_JUDGE=my-judge suniq --fast -t 0.44     # the -t it printed
+
+Trains a LoRA add-on for Qwen3 0.6B on the pairs of suniq-pairs, as long as it
+gets better on the check pairs, merges it into the model and gives that to
+Ollama as NAME. Prints how the model did on the test pairs before and after,
+at the certainty suniq --fast asks for, and the one that fits this judge.
+
+Needs an NVIDIA card with 4 GB free, and Qwen3 0.6B twice: from Hugging Face,
+which it downloads, and from Ollama (ollama pull qwen3:0.6b). The new model has
+learned from your lines, so share it only if you would share them.
+
+Exit: 0, or 2 on error."""
+import argparse
+import collections
+import copy
+import math
+import os
+import pathlib
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+import model
+import shell
+
+BASE, REVISION, LIKE = "Qwen/Qwen3-0.6B", "c1899de289a04d12100db370d81485cdf75e47ca", "qwen3:0.6b"
+RANK, RATE, BATCH, SEED = 16, 2e-4, 16, 42
+WRONG = 0.02    # of the different check pairs a judge may join; with some 200 of them, 1% would hang on two odd pairs
+FREE = 4        # GB on the card
+
+loader = SourceFileLoader("suniq", str(pathlib.Path(__file__).resolve().parent / "suniq"))
+suniq = module_from_spec(spec_from_loader("suniq", loader))
+loader.exec_module(suniq)
+
+
+def note(message):
+    shell.note("suniq-train", message)
+
+
+def read(path):
+    """{set: [(line A, line B, same)]} without the pairs that say ?, and whether whole sources were held back."""
+    out, sources = collections.defaultdict(list), set()
+    for n, x in enumerate(pathlib.Path(path).read_text().splitlines(), 1):
+        cells = x.split("\t")
+        if n == 1 and cells[0] == "answer" or not x.strip():
+            continue
+        if len(cells) != 6 or cells[0] not in ("same", "different", "?") or cells[2] not in ("train", "check", "test"):
+            raise RuntimeError(f"{path}:{n}: want answer (same, different or ?), p, set, from, line A, line B with tabs between")
+        sources.add(cells[3])
+        if cells[0] != "?":
+            out[cells[2]].append((cells[4], cells[5], cells[0] == "same"))
+    for s in ("train", "check", "test"):
+        for word, want in (("same", True), ("different", False)):
+            if not any(same == want for *_, same in out[s]):
+                raise RuntimeError(f"{path}: no pair in {s} says {word}")
+    return out, sources != {"-"}
+
+
+def cutoff(scored, wrong=WRONG):
+    """The lowest certainty, in steps of 0.01, that joins at most this share of the different pairs."""
+    no = [p for p, same in scored if not same]
+    return next((c / 100 for c in range(5, 100) if sum(p >= c / 100 for p in no) <= wrong * len(no)), 0.99)
+
+
+def counts(scored, sure):
+    """(same pairs found, all of them, different pairs joined, all of them)"""
+    yes, no = [p for p, same in scored if same], [p for p, same in scored if not same]
+    return sum(p >= sure for p in yes), len(yes), sum(p >= sure for p in no), len(no)
+
+
+def batches(rows, rng):
+    """The rows in random batches of about the same length, so little is spent on padding."""
+    rows = sorted(rng.sample(rows, len(rows)), key=lambda r: len(r[0]) + len(r[1]))
+    out = [rows[i:i + BATCH] for i in range(0, len(rows), BATCH)]
+    return rng.sample(out, len(out))
+
+
+def base_file(name):
+    """Where Ollama keeps qwen3:0.6b, whose tokenizer the new file takes over."""
+    have = [m["name"] for m in model.ollama("/api/tags")["models"]]
+    if LIKE not in have:
+        raise RuntimeError(f"Ollama has no {LIKE}, get it with: ollama pull {LIKE}")
+    if name in have or f"{name}:latest" in have:
+        raise RuntimeError(f"Ollama already has {name}: pick another name, or remove it with: ollama rm {name}")
+    found = re.search(r"^FROM (/.+)$", model.ollama("/api/show", {"model": LIKE})["modelfile"], re.M)
+    if not found or not os.access(found[1], os.R_OK):
+        raise RuntimeError(f"cannot read Ollama's file of {LIKE}" + (f" at {found[1]}" if found else ""))
+    return found[1]
+
+
+class Judge:
+    """Qwen3 0.6B with a LoRA add-on, on the graphics card."""
+
+    def __init__(self):
+        import torch
+        if not torch.cuda.is_available():
+            raise RuntimeError("no NVIDIA card found")
+        if (free := torch.cuda.mem_get_info()[0] / 1e9) < FREE:
+            loaded = " ".join(m["name"] for m in model.ollama("/api/ps")["models"])
+            raise RuntimeError(f"the card has {free:.1f} GB free and training needs {FREE}" + (f", free some with: ollama stop {loaded}" if loaded else ""))
+        from peft import LoraConfig, get_peft_model
+        from transformers import AutoModelForCausalLM, AutoTokenizer, logging
+        logging.set_verbosity_error()
+        logging.disable_progress_bar()
+        torch.manual_seed(SEED)
+        self.torch = torch
+        self.tokenizer = AutoTokenizer.from_pretrained(BASE, revision=REVISION, padding_side="left")
+        self.answers = [self.tokenizer.convert_tokens_to_ids(x) for x in ("no", "yes")]
+        base = AutoModelForCausalLM.from_pretrained(BASE, revision=REVISION, dtype=torch.bfloat16)
+        self.net = get_peft_model(base, LoraConfig(r=RANK, lora_alpha=2 * RANK, target_modules="all-linear", task_type="CAUSAL_LM")).cuda()
+        self.net.config.use_cache = False
+        self.net.enable_input_require_grads()
+        self.net.gradient_checkpointing_enable({"use_reentrant": False})   # 3 GB in place of 10, for a third more time
+
+    def logits(self, pairs):
+        """The model's next-token scores after each pair, where yes or no comes."""
+        x = self.tokenizer([model.prompt(suniq.QUESTION, suniq.both(a, b)) for a, b, _ in pairs], return_tensors="pt", padding=True).to("cuda")
+        return self.net(**x, logits_to_keep=1).logits[:, -1].float()
+
+    def score(self, pairs):
+        """[(p(same), same)]"""
+        out = []
+        self.net.eval()
+        with self.torch.inference_mode():
+            for i in range(0, len(pairs), 2 * BATCH):
+                part = pairs[i:i + 2 * BATCH]
+                p = self.logits(part)[:, self.answers].softmax(-1)[:, 1].tolist()
+                out += zip(p, (same for *_, same in part))
+        return out
+
+    def weights(self):
+        return {n: p for n, p in self.net.named_parameters() if p.requires_grad}
+
+    def train(self, pairs, check, passes):
+        """Pass after pass over the pairs in both orders. Keeps the weights that were
+        best on the check pairs, and stops when a pass brings nothing."""
+        torch, rng, started = self.torch, random.Random(SEED), time.time()
+        rows = pairs + [(b, a, same) for a, b, same in pairs]
+        steps = math.ceil(len(rows) / BATCH) * passes
+        turn = torch.optim.AdamW(self.weights().values(), lr=RATE, fused=True)
+        warm = max(1, steps // 20)
+        pace = torch.optim.lr_scheduler.LambdaLR(turn, lambda n: min(1, (n + 1) / warm) * (1 + math.cos(math.pi * n / steps)) / 2)
+        best = None
+        for n in range(1, passes + 1):
+            self.net.train()
+            for part in batches(rows, rng):
+                want = torch.tensor([self.answers[same] for *_, same in part], device="cuda")
+                torch.nn.functional.cross_entropy(self.logits(part), want).backward()
+                torch.nn.utils.clip_grad_norm_(self.weights().values(), 1.0)
+                turn.step()
+                pace.step()
+                turn.zero_grad(set_to_none=True)
+            if n == 1:
+                note(f"used {torch.cuda.max_memory_reserved() / 1e9:.1f} GB of the card")
+            miss = -sum(math.log(max(p if same else 1 - p, 1e-6)) for p, same in self.score(check)) / len(check)
+            note(f"pass {n} of at most {passes}: loss on the check pairs {miss:.3f}, {time.time() - started:.0f} s")
+            if best and miss >= best[0]:
+                break
+            best = miss, copy.deepcopy({k: p.detach().cpu() for k, p in self.weights().items()})
+        with torch.no_grad():
+            for k, p in self.weights().items():
+                p.copy_(best[1][k])
+
+    def give_to_ollama(self, name, like):
+        from to_gguf import to_gguf
+        cache = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "aiutils"
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache) as d:
+            self.net.merge_and_unload().save_pretrained(d, max_shard_size="4GB")
+            to_gguf(like, d, f"{d}/judge.gguf")
+            pathlib.Path(d, "Modelfile").write_text("FROM ./judge.gguf\nPARAMETER num_ctx 1024\nPARAMETER temperature 0\n")
+            r = subprocess.run(["ollama", "create", name, "-f", f"{d}/Modelfile"], capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
+            if r.returncode:
+                raise RuntimeError(f"ollama create failed: {r.stderr.strip()[-300:]}")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="suniq-train", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("name", metavar="NAME", help="what Ollama will call the new judge")
+    ap.add_argument("pairs", metavar="PAIRS", help="the file from suniq-pairs, with the answers as you want them")
+    ap.add_argument("-p", "--passes", type=int, default=2, metavar="N", help="at most this many passes over the pairs (default: 2)")
+    a = ap.parse_args()
+    if a.passes < 1:
+        ap.error("-p must be 1 or more")
+    sets, whole = read(a.pairs)
+    like = base_file(a.name)
+    note(f"{len(sets['train'])} pairs to learn from, {len(sets['check'])} to check, {len(sets['test'])} to test")
+    judge = Judge()
+    before = judge.score(sets["test"])
+    judge.train(sets["train"], sets["check"], a.passes)
+    after, fits = judge.score(sets["test"]), cutoff(judge.score(sets["check"]))
+    judge.give_to_ollama(a.name, like)
+    seen = sets["test"][:20]
+    off = sum(abs(model.yes(a.name, suniq.QUESTION, suniq.both(x, y)) - p) for (x, y, _), (p, _) in zip(seen, after)) / len(seen)
+    if off > 0.05:
+        raise RuntimeError(f"{a.name} answers differently in Ollama than in training, by {off:.2f} on average: do not use it")
+    print(f"{'test pairs':32}before      after")
+    for sure in dict.fromkeys((suniq.SURE, fits)):
+        (found, yes, wrong, no), (found2, _, wrong2, _) = counts(before, sure), counts(after, sure)
+        print(f"-t {sure:<5.2f} same, found           {f'{found}/{yes}':12}{found2}/{yes}")
+        print(f"         different, joined     {f'{wrong}/{no}':12}{wrong2}/{no}")
+    if counts(after, fits)[0] < sum(same for *_, same in sets["test"]) / 4:
+        print("It finds too few of the same pairs to be of use. It needs more pairs that say same.")
+    if not whole:
+        print("The test lines come from the same sources as the training, so expect less on new ones.")
+    print(f"AIUTILS_JUDGE={a.name} suniq --fast" + (f" -t {fits:.2f}" if fits != suniq.SURE else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    shell.run("suniq-train", main)

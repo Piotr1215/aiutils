@@ -72,6 +72,8 @@ class Embed(http.server.BaseHTTPRequestHandler):
             p = 0.99 if both == {"twin"} else 0.01 if "alien" in both else 0.5
             top = [{"token": "yes", "logprob": math.log(p)}, {"token": "no", "logprob": math.log(1 - p)}]
             got = {"logprobs": [{"top_logprobs": top}]}
+        elif self.path == "/api/chat":
+            got = {"message": {"content": json.dumps({"same": "reworded full", "different": "reworded empty"})}}
         else:
             got = {"embeddings": [[t.count("hot"), 1] for t in ask["input"]]}
         body = json.dumps(got).encode()
@@ -318,7 +320,7 @@ class Cards(Runners):
 class Shell(Runners):
     """What every command owes the shell. A new one joins by a line in COMMANDS."""
 
-    COMMANDS = ("./pii", "./pii --mask", "./ssort hot", "./suniq")
+    COMMANDS = ("./pii", "./pii --mask", "./ssort hot", "./suniq", "./suniq-pairs")
     TEXT = b"Anna Schmidt \xff\r\nhot tea\n"
 
     def test_pipe_file_dash_and_redirect_give_the_same_output(self):
@@ -355,6 +357,8 @@ class Shell(Runners):
             self.assertEqual(err, "")
 
     def test_control_c_is_quiet(self):
+        # started with &, this test would hand its children an ignored Ctrl-C
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         for c in self.COMMANDS:
             p = subprocess.Popen(["bash", "-c", f"exec {c}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, cwd=ROOT, env=self.env)
