@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""suniq: uniq for lines that say the same thing in other words.
+
+    journalctl -p err -o cat | suniq -c | sort -rn | head
+    suniq --diff app.log              what exact rules alone would have missed
+
+Three steps, cheapest first. Rules join lines that differ only in times, ids
+and numbers. Closeness of meaning picks which of the rest might match. classif
+reads each such pair and decides. The input needs no sorting first.
+
+Prints the input's own lines, unchanged: the first of each group, in input
+order. Exit: 0, or 2 on error; without a model the rules' groups still print."""
+import argparse
+import collections
+import json
+import re
+import subprocess
+import sys
+
+import model
+import shell
+
+CLOSE = 0.75    # below this a pair is not worth a question
+ROUNDS = 3      # how many earlier lines each line may be compared with
+QUESTION = ("Do line A and line B report the same problem or event, so that one of them is enough to know about both? "
+            "Different numbers, ids or wording do not matter. A different cause, component or outcome does.")
+# A number that is the message stays: exit code 1 is not exit code 0, and the
+# status in an access log follows a closing quote.
+NUMBER = re.compile(r"""(?P<keep>(?:\b(?:status|code|exit|exited|error|errno|signal|returned|http)\b[^\w\n]{0,3}|"[ ])-?\d{1,3}\b)
+    | (?<![\w:])(?=[0-9a-f:]*\d)(?:[0-9a-f]{1,4}:+){3,}[0-9a-f]{0,4}(?![\w:]) | 0x[0-9a-fA-F]+ | \b(?=[0-9a-fA-F-]*\d)[0-9a-fA-F]{6,}(?:-[0-9a-fA-F]+)*\b | \d+(?:[.:,-]\d+)*""", re.X | re.I)
+
+
+def template(line):
+    """line with every number that is only a detail replaced by #."""
+    return " ".join(NUMBER.sub(lambda m: m["keep"] or "#", line).split())
+
+
+def judged(pairs):
+    """p(same) for each (line, line), from classif; None where it has none."""
+    items = [f"Line A: {a[:600]}\nLine B: {b[:600]}" for a, b in pairs]
+    p = {}
+    for i in range(0, len(items), 100):
+        if sys.stderr.isatty():
+            print(f"\r\033[Ksuniq: comparing {i} of {len(items)} pairs", end="", file=sys.stderr, flush=True)
+        try:
+            r = subprocess.run(["classif", "each", "-j", QUESTION, *items[i:i + 100]], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, check=False)
+        except FileNotFoundError:
+            raise RuntimeError("classif is not installed") from None
+        if r.returncode:
+            raise RuntimeError(f"classif: {r.stderr.strip()[-300:]}")
+        p.update((x["name"], x["score"]) for x in json.loads(r.stdout)["items"])
+    if sys.stderr.isatty() and items:
+        print("\r\033[K", end="", file=sys.stderr, flush=True)
+    return [p.get(x) for x in items]
+
+
+def join(firsts, group, joined, min_p):
+    """Point group[i] at the earlier entry that says the same as i. Each round
+    asks about the closest earlier line of a group not asked about yet."""
+    vectors = model.embeddings([f"task: clustering | query: {t}" for t, _ in firsts], "embeddinggemma")
+    close = []
+    for i, v in enumerate(vectors):
+        near = sorted(((sum(a * b for a, b in zip(v, vectors[j])), j) for j in range(i)), reverse=True)[:10]
+        close.append([j for s, j in near if s >= CLOSE])
+    asked = collections.defaultdict(set)
+    for _ in range(ROUNDS):
+        ask = []
+        for i, near in enumerate(close):
+            if group[i] == i and (j := next((j for j in near if root(group, j) not in asked[i]), None)) is not None:
+                asked[i].add(root(group, j))
+                ask.append((i, j))
+        for (i, j), p in zip(ask, judged([(firsts[j][1], firsts[i][1]) for i, j in ask])):
+            if p is not None and p >= min_p and root(group, j) != i:
+                group[i] = j
+                joined.append((p, i, j))
+
+
+def root(group, i):
+    while group[i] != i:
+        i = group[i]
+    return i
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="suniq", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("files", nargs="*", metavar="FILE")
+    ap.add_argument("-c", "--count", action="store_true", help="print the group's size before its line")
+    ap.add_argument("-d", "--repeated", action="store_true", help="only groups of two or more")
+    ap.add_argument("-u", "--unique", action="store_true", help="only lines that nothing else matches")
+    ap.add_argument("--group", action="store_true", help="print all lines, an empty line between groups")
+    ap.add_argument("--diff", action="store_true", help="only what the model joined and the rules did not: p, then both lines")
+    ap.add_argument("-t", "--min-p", type=float, default=0.7, metavar="P", help="join lines when classif is at least this sure "
+                    "(default: %(default)s); a wrong join hides a problem, a missed one only repeats it")
+    ap.add_argument("--rules", action="store_true", help="exact rules alone, no model")
+    a = ap.parse_args()
+    lines = [x for _, fd in shell.inputs(a.files) for x in "".join(shell.blocks(fd)).removesuffix("\n").split("\n")]
+    members = collections.defaultdict(list)
+    for x in lines:
+        if x.strip():
+            members[template(x)].append(x)
+    firsts = [(t.encode("utf-8", "replace").decode(), xs[0].encode("utf-8", "replace").decode()) for t, xs in members.items()]
+    group, joined, broken = list(range(len(firsts))), [], None
+    if not a.rules and len(firsts) > 1:
+        try:
+            join(firsts, group, joined, a.min_p)
+        except (OSError, RuntimeError) as e:
+            broken = e
+    out = []
+    if a.diff:
+        out = [f"{p:.2f}\t{firsts[j][1]}\n\t{firsts[i][1]}" for p, i, j in joined]
+    else:
+        merged = collections.defaultdict(list)
+        for i, xs in enumerate(members.values()):
+            merged[root(group, i)] += xs
+        for xs in merged.values():
+            if (a.repeated and len(xs) < 2) or (a.unique and len(xs) > 1):
+                continue
+            body = "\n".join(xs) if a.group else xs[0]
+            out.append(f"{len(xs):7} {body}" if a.count and not a.group else body)
+    if a.group:
+        out = [x + "\n" * (n < len(out)) for n, x in enumerate(out, 1)]
+    sys.stdout.buffer.write("".join(x + "\n" for x in out).encode("utf-8", "surrogateescape"))
+    if broken:
+        shell.note("suniq", f"rules only, the model is not available: {broken}")
+        return shell.ERROR
+    return 0
+
+
+if __name__ == "__main__":
+    shell.run("suniq", main)

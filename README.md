@@ -5,6 +5,7 @@ Small local models as Unix commands, in the spirit of coreutils and moreutils. T
 | Command | What it does | Runner |
 | --- | --- | --- |
 | `pii` | Finds or masks personal data, with exact rules and a model side by side | `aiutilsd`, [GLiNER2-PII](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi) on the CPU |
+| `suniq` | Groups lines that say the same thing in other words, with `uniq`'s flags | Ollama, then `classif` as judge |
 | `ssort` | Sorts lines by closeness to a meaning | Ollama, `embeddinggemma` |
 
 [classif](https://github.com/Piotr1215/classif) is the `test` of the family: one question, one text, one exit code.
@@ -13,12 +14,16 @@ Small local models as Unix commands, in the spirit of coreutils and moreutils. T
 git diff | pii                                    # line:col, kind, text, who caught it
 pii --mask < mail.txt | ssort "wants an answer"   # commands chain
 pii --diff notes/*.md                             # what only one side caught
+journalctl -p err -o cat | suniq -c | sort -rn    # which problems, how often
+suniq --diff app.log                              # what rules alone would miss
 pii -q draft.md && echo "do not post this"        # exit 0 found, 1 nothing, 2 error
 ```
 
 ## Rules and model
 
 Neither side is enough. In `examples/mail.txt` the rules find 4 of 10 items, the ones with a fixed form. The model adds the names, the street, the local phone number and the birthday. The rules check the model in turn: a guess that cannot be an e-mail address is dropped, and a card number whose checksum fails is `disputed`.
+
+`suniq` works the same way. Rules join lines that differ only in times, ids and numbers. Closeness of meaning picks the pairs worth a question, and `classif` decides each one. Closeness alone cannot: "connection refused" and "wrong password" are close in topic and are different problems.
 
 `pii` misses things. Read the text yourself before you publish it.
 
@@ -32,12 +37,12 @@ Neither side is enough. In `examples/mail.txt` the rules find 4 of 10 items, the
 
 ## Install
 
-Needs Python 3.12, `uv` and Ollama. Then get the two models and link the commands:
+Needs Python 3.12, `uv`, Ollama and [classif](https://github.com/Piotr1215/classif). Then get the two models and link the commands:
 
 ```bash
 ollama pull embeddinggemma
 uvx --from huggingface_hub hf download fastino/gliner2-privacy-filter-PII-multi --revision bb79244e189b0b5ae62b0abe00922b5931800864
-ln -s "$PWD/pii" "$PWD/ssort" ~/.local/bin/
+ln -s "$PWD/pii" "$PWD/ssort" "$PWD/suniq" ~/.local/bin/
 ```
 
 Tests need no model: `python3 -m unittest discover -s tests`

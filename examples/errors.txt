@@ -1,0 +1,10 @@
+connection refused by db-1:5432
+could not connect to postgres on db-1
+FATAL: password authentication failed for user "app"
+dial tcp 10.0.3.7:5432: connect: connection refused
+login rejected: wrong credentials for app
+no space left on device
+write /var/lib/data: disk quota exceeded
+postgres db-1 unreachable, connection refused
+disk full while writing WAL segment
+authentication error: invalid password for app

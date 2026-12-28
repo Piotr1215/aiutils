@@ -19,8 +19,22 @@ import rules
 
 sys.dont_write_bytecode = True
 pii = SourceFileLoader("pii", str(ROOT / "pii")).load_module()
+suniq = SourceFileLoader("suniq", str(ROOT / "suniq")).load_module()
 NAMES = {"Anna Schmidt": "person", "030 1234567": "phone_number", "a@example.com": "email", "4111": "phone_number",
          "1234 5678 9012 3456": "payment_card", "regex": "email", "a at b dot de": "email"}
+
+
+# classif each: two lines are the same when their last words are; "maybe" is unsure
+FAKE_JUDGE = """#!/usr/bin/env python3
+import json, sys
+items = sys.argv[4:]
+if any("BREAK" in x for x in items):
+    sys.exit("no model")
+def p(item):
+    a, b = (x.split()[-1] for x in item.split("\\n"))
+    return (0.6 if a == "maybe" else 0.9) if a == b else 0.1
+print(json.dumps({"items": [{"name": x, "score": p(x)} for x in items]}))
+"""
 
 
 class Span(socketserver.StreamRequestHandler):
@@ -57,7 +71,11 @@ class Tools(unittest.TestCase):
                        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Embed)]
         for s in cls.servers:
             threading.Thread(target=s.serve_forever, daemon=True).start()
-        cls.env = {**os.environ, "AIUTILS_SOCKET": path, "AIUTILS_NO_START": "1", "PYTHONDONTWRITEBYTECODE": "1",
+        fake = pathlib.Path(cls.dir.name, "bin", "classif")
+        fake.parent.mkdir()
+        fake.write_text(FAKE_JUDGE)
+        fake.chmod(0o755)
+        cls.env = {**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}", "AIUTILS_SOCKET": path, "AIUTILS_NO_START": "1", "PYTHONDONTWRITEBYTECODE": "1",
                    "OLLAMA_HOST": f"127.0.0.1:{cls.servers[1].server_port}"}
 
     @classmethod
@@ -160,6 +178,41 @@ class Tools(unittest.TestCase):
         code, out, err = self.sh("./ssort hot", "a\n", OLLAMA_HOST="127.0.0.1:1")
         self.assertEqual((code, out), (2, b""))
         self.assertIn("Ollama does not answer", err)
+
+
+    def test_suniq_joins_by_rule_then_by_judge(self):
+        text = "disk 1 full\nnet down\ndisk 2 full\n\nvolume is full\n"
+        self.assertEqual(self.sh("./suniq", text)[:2], (0, b"disk 1 full\nnet down\n"))
+        self.assertEqual(self.sh("./suniq -c", text)[1], b"      3 disk 1 full\n      1 net down\n")
+        self.assertEqual(self.sh("./suniq --rules", text)[1], b"disk 1 full\nnet down\nvolume is full\n")
+        self.assertEqual(self.sh("./suniq --diff", text)[1], b"0.90\tdisk 1 full\n\tvolume is full\n")
+        self.assertEqual(self.sh("./suniq --group", text)[1],
+                         b"disk 1 full\ndisk 2 full\nvolume is full\n\nnet down\n")
+        self.assertEqual(self.sh("./suniq -d", text)[1], b"disk 1 full\n")
+        self.assertEqual(self.sh("./suniq -u", text)[1], b"net down\n")
+
+    def test_suniq_keeps_apart_what_the_judge_doubts(self):
+        self.assertEqual(self.sh("./suniq", "a maybe\nb maybe\n")[1], b"a maybe\nb maybe\n")
+        self.assertEqual(self.sh("./suniq -t 0.5", "a maybe\nb maybe\n")[1], b"a maybe\n")
+
+    def test_suniq_without_a_model_prints_the_rules_groups_and_exits_2(self):
+        for env, text in (({}, "BREAK 1\nBREAK 2\nx\n"), ({"OLLAMA_HOST": "127.0.0.1:1"}, "BREAK 1\nBREAK 2\nx\n")):
+            code, out, err = self.sh("./suniq", text, **env)
+            self.assertEqual((code, out), (2, b"BREAK 1\nx\n"))
+            self.assertIn("rules only", err)
+
+    def test_suniq_edges(self):
+        self.assertEqual(self.sh("./suniq", "")[:2], (0, b""))
+        self.assertEqual(self.sh("./suniq", b"\xff one\n")[:2], (0, b"\xff one\n"))
+
+    def test_suniq_template_keeps_numbers_that_are_the_message(self):
+        same = suniq.template
+        for a, b in (("job 1 took 3.5s", "job 22 took 4s"), ("at 0x7f3a", "at 0x11"), ("from fe80::1:2:3 ok", "from 2a02:e4c0::7:1 ok"),
+                     ("id 94acd46598d9fa3a", "id edf87aff4412deb4")):
+            self.assertEqual(same(a), same(b))
+        for a, b in (("exit code 0", "exit code 1"), ('GET /" 200 5', 'GET /" 500 5'), ("error -2", "error -13"),
+                     ("deadbeef", "facade")):
+            self.assertNotEqual(same(a), same(b))
 
 
 class Rules(unittest.TestCase):
