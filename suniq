@@ -9,7 +9,8 @@ and numbers. Closeness of meaning picks which of the rest might match. classif
 reads each such pair and decides. The input needs no sorting first.
 
 Prints the input's own lines, unchanged: the first of each group, in input
-order. Exit: 0, or 2 on error; without a model the rules' groups still print."""
+order. Exit: 0, or 2 on error or when the judge did not answer for every pair; what
+is known by then still prints."""
 import argparse
 import collections
 import json
@@ -36,44 +37,57 @@ def template(line):
 
 
 def judged(pairs):
-    """p(same) for each (line, line), from classif; None where it has none."""
+    """p(same) for each (line, line), from classif; None where it has none.
+    classif gives each question 15 seconds, and loading its model can take
+    longer, so what the first pass left out is asked once more."""
     items = [f"Line A: {a[:600]}\nLine B: {b[:600]}" for a, b in pairs]
-    p = {}
-    for i in range(0, len(items), 100):
-        if sys.stderr.isatty():
-            print(f"\r\033[Ksuniq: comparing {i} of {len(items)} pairs", end="", file=sys.stderr, flush=True)
-        try:
-            r = subprocess.run(["classif", "each", "-j", QUESTION, *items[i:i + 100]], capture_output=True, text=True,
-                               stdin=subprocess.DEVNULL, check=False)
-        except FileNotFoundError:
-            raise RuntimeError("classif is not installed") from None
-        if r.returncode:
-            raise RuntimeError(f"classif: {r.stderr.strip()[-300:]}")
-        p.update((x["name"], x["score"]) for x in json.loads(r.stdout)["items"])
+    p, failed = {}, None
+    for _ in range(2):
+        todo = [x for x in items if x not in p]
+        for i in range(0, len(todo), 100):
+            if sys.stderr.isatty():
+                print(f"\r\033[Ksuniq: comparing {i} of {len(todo)} pairs", end="", file=sys.stderr, flush=True)
+            try:
+                r = subprocess.run(["classif", "each", "-j", QUESTION, *todo[i:i + 100]], capture_output=True, text=True,
+                                   stdin=subprocess.DEVNULL, check=False)
+            except FileNotFoundError:
+                raise RuntimeError("classif is not installed") from None
+            if r.returncode:
+                failed = r.stderr.strip()[-300:]
+                break
+            p.update((x["name"], x["score"]) for x in json.loads(r.stdout)["items"])
     if sys.stderr.isatty() and items:
         print("\r\033[K", end="", file=sys.stderr, flush=True)
+    if failed and len(p) < len(set(items)):
+        shell.note("suniq", failed)
     return [p.get(x) for x in items]
 
 
 def join(firsts, group, joined, min_p):
     """Point group[i] at the earlier entry that says the same as i. Each round
-    asks about the closest earlier line of a group not asked about yet."""
+    asks about the closest earlier line of a group not asked about yet. Returns
+    how many pairs classif gave no answer for."""
     vectors = model.embeddings([f"task: clustering | query: {t}" for t, _ in firsts], "embeddinggemma")
     close = []
     for i, v in enumerate(vectors):
         near = sorted(((sum(a * b for a, b in zip(v, vectors[j])), j) for j in range(i)), reverse=True)[:10]
         close.append([j for s, j in near if s >= CLOSE])
-    asked = collections.defaultdict(set)
+    asked, unanswered = collections.defaultdict(set), 0
     for _ in range(ROUNDS):
         ask = []
         for i, near in enumerate(close):
             if group[i] == i and (j := next((j for j in near if root(group, j) not in asked[i]), None)) is not None:
                 asked[i].add(root(group, j))
                 ask.append((i, j))
-        for (i, j), p in zip(ask, judged([(firsts[j][1], firsts[i][1]) for i, j in ask])):
+        answers = judged([(firsts[j][1], firsts[i][1]) for i, j in ask])
+        for (i, j), p in zip(ask, answers):
+            unanswered += p is None
             if p is not None and p >= min_p and root(group, j) != i:
                 group[i] = j
                 joined.append((p, i, j))
+        if ask and not any(p is not None for p in answers):
+            break   # the judge is gone, not just slow
+    return unanswered
 
 
 def root(group, i):
@@ -103,9 +117,10 @@ def main():
     group, joined, broken = list(range(len(firsts))), [], None
     if not a.rules and len(firsts) > 1:
         try:
-            join(firsts, group, joined, a.min_p)
+            if missing := join(firsts, group, joined, a.min_p):
+                broken = f"incomplete, {missing} pairs got no answer from classif and stay apart"
         except (OSError, RuntimeError) as e:
-            broken = e
+            broken = f"rules only, the model is not available: {e}"
     out = []
     if a.diff:
         out = [f"{p:.2f}\t{firsts[j][1]}\n\t{firsts[i][1]}" for p, i, j in joined]
@@ -122,7 +137,7 @@ def main():
         out = [x + "\n" * (n < len(out)) for n, x in enumerate(out, 1)]
     sys.stdout.buffer.write("".join(x + "\n" for x in out).encode("utf-8", "surrogateescape"))
     if broken:
-        shell.note("suniq", f"rules only, the model is not available: {broken}")
+        shell.note("suniq", broken)
         return shell.ERROR
     return 0
 

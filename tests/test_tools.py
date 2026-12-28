@@ -27,10 +27,18 @@ NAMES = {"Anna Schmidt": "person", "030 1234567": "phone_number", "a@example.com
 
 # classif each: two lines are the same when their last words are; "maybe" is unsure
 FAKE_JUDGE = """#!/usr/bin/env python3
-import json, sys
+import json, pathlib, sys
 items = sys.argv[4:]
 if any("BREAK" in x for x in items):
     sys.exit("no model")
+# SLOW is never scored; COLD only from the second call on, as while a model loads
+cold = pathlib.Path(__file__).with_name("warm")
+skip = ["SLOW"] + ["COLD"] * (not cold.exists())
+if any("COLD" in x for x in items):
+    cold.touch()
+items = [x for x in items if not any(s in x for s in skip)]
+if not items:
+    sys.exit("classif: every item unscored: timed out")
 def p(item):
     a, b = (x.split()[-1] for x in item.split("\\n"))
     return (0.6 if a == "maybe" else 0.9) if a == b else 0.1
@@ -208,7 +216,15 @@ class Tools(Runners):
         for env, text in (({}, "BREAK 1\nBREAK 2\nx\n"), ({"OLLAMA_HOST": "127.0.0.1:1"}, "BREAK 1\nBREAK 2\nx\n")):
             code, out, err = self.sh("./suniq", text, **env)
             self.assertEqual((code, out), (2, b"BREAK 1\nx\n"))
-            self.assertIn("rules only", err)
+            self.assertRegex(err, "rules only|no answer from classif")
+
+    def test_suniq_says_when_the_judge_left_pairs_out(self):
+        code, out, err = self.sh("./suniq", "a full\nis full\nSLOW full\n")
+        self.assertEqual((code, out), (2, b"a full\nSLOW full\n"))
+        self.assertIn("no answer from classif", err)
+
+    def test_suniq_asks_again_while_the_judge_loads(self):
+        self.assertEqual(self.sh("./suniq", "COLD full\nis full\n"), (0, b"COLD full\n", ""))
 
     def test_suniq_edges(self):
         self.assertEqual(self.sh("./suniq", "")[:2], (0, b""))
