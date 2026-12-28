@@ -1,4 +1,4 @@
-"""suniq-pairs with fake runners, and what of suniq-train needs no graphics card."""
+"""sempairs with fake runners, and what of semtrain needs no graphics card."""
 import collections
 import math
 import pathlib
@@ -12,8 +12,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from test_tools import Runners
 
-pairs = SourceFileLoader("suniq_pairs", str(ROOT / "suniq-pairs")).load_module()
-train = SourceFileLoader("suniq_train", str(ROOT / "suniq-train")).load_module()
+pairs = SourceFileLoader("sempairs", str(ROOT / "sempairs")).load_module()
+train = SourceFileLoader("semtrain", str(ROOT / "semtrain")).load_module()
 HEAD = "answer\tp\tset\tfrom\tline A\tline B\n"
 
 
@@ -26,7 +26,7 @@ class Pairs(Runners):
 
     def test_each_pair_has_classifs_answer(self):
         text = "".join(f"a{'x' * n} full\nb{'x' * n} empty\n" for n in range(20))
-        code, rows, err = self.rows("./suniq-pairs --no-reword", text)
+        code, rows, err = self.rows("./sempairs --no-reword", text)
         self.assertEqual((code, err, {len(r) for r in rows}), (0, "", {6}))
         for answer, p, _, _, a, b in rows:
             want = ("same", "0.90") if a.split()[-1] == b.split()[-1] else ("different", "0.10")
@@ -34,36 +34,36 @@ class Pairs(Runners):
         self.assertEqual({r[2] for r in rows}, {"train", "check", "test"})
 
     def test_what_classif_doubts_is_left_to_the_reader(self):
-        _, rows, _ = self.rows("./suniq-pairs --no-reword", "".join(f"a{'x' * n} maybe\n" for n in range(9)))
+        _, rows, _ = self.rows("./sempairs --no-reword", "".join(f"a{'x' * n} maybe\n" for n in range(9)))
         self.assertEqual({(r[0], r[1]) for r in rows}, {("?", "0.60")})
 
     def test_a_pair_without_an_answer_is_exit_2(self):
-        code, rows, err = self.rows("./suniq-pairs --no-reword", "".join(f"a{'x' * n} full\nSLOW{'x' * n} full\n" for n in range(9)))
+        code, rows, err = self.rows("./sempairs --no-reword", "".join(f"a{'x' * n} full\nSLOW{'x' * n} full\n" for n in range(9)))
         slow = {(r[0], r[1]) for r in rows if "SLOW" in r[4] + r[5]}
         self.assertEqual((code, slow, {(r[0], r[1]) for r in rows} - slow), (2, {("?", "")}, {("same", "0.90")}))
         self.assertIn("no answer from classif", err)
-        self.assertEqual(self.sh("./suniq-pairs", "BREAK a\nBREAK b\nBREAK c\nBREAK d\nBREAK e\nBREAK f\nBREAK g\nBREAK h\nBREAK i\n")[0], 2)
+        self.assertEqual(self.sh("./sempairs", "BREAK a\nBREAK b\nBREAK c\nBREAK d\nBREAK e\nBREAK f\nBREAK g\nBREAK h\nBREAK i\n")[0], 2)
 
     def test_the_question_reaches_classif(self):
         fake = pathlib.Path(self.dir.name, "asks")
         fake.mkdir()
         (fake / "classif").write_text(f'#!/bin/sh\necho "$3" > {fake}/question\nexit 1\n')
         (fake / "classif").chmod(0o755)
-        self.sh(f"PATH={fake}:$PATH ./suniq-pairs -q 'one case?'", "".join(f"a{'x' * n} full\n" for n in range(9)))
+        self.sh(f"PATH={fake}:$PATH ./sempairs -q 'one case?'", "".join(f"a{'x' * n} full\n" for n in range(9)))
         self.assertEqual((fake / "question").read_text(), "one case?\n")
 
     def test_reworded_lines_are_for_training_only(self):
         text = "".join(f"a{'x' * n} full\n" for n in range(40))
-        code, rows, _ = self.rows("./suniq-pairs -n 100", text)
+        code, rows, _ = self.rows("./sempairs -n 100", text)
         new = [r for r in rows if "reworded" in r[4] + r[5]]
         self.assertEqual((code, len(new), {r[2] for r in new}, {r[2] for r in rows}), (0, 46, {"train"}, {"train", "check", "test"}))
         self.assertEqual({r[0] for r in new}, {"same", "different"})
-        self.assertEqual(len(self.rows("./suniq-pairs", "one full\n")[1]), 2 * pairs.TAKES)
-        self.assertEqual(self.sh("./suniq-pairs --reword missing", text)[0], 2)
+        self.assertEqual(len(self.rows("./sempairs", "one full\n")[1]), 2 * pairs.TAKES)
+        self.assertEqual(self.sh("./sempairs --reword missing", text)[0], 2)
 
     def test_a_reworded_line_looks_like_the_others(self):
         text = "".join(f"Dec 28 17:00:{n} host p{n % 8}[{n}]: a{'x' * n} full\n" for n in range(10, 60))
-        for _, _, _, at, a, b in self.rows("./suniq-pairs -k 5", text)[1]:
+        for _, _, _, at, a, b in self.rows("./sempairs -k 5", text)[1]:
             for x in (a, b):
                 self.assertRegex(x, r"^Dec 28 17:00:\d\d host p\d\[\d+\]: \S+ \S+$")
             if "reworded" in a + b:
@@ -71,8 +71,8 @@ class Pairs(Runners):
                 self.assertIn(f" {at}[", b)
 
     def test_no_pair_is_exit_1(self):
-        self.assertEqual(self.sh("./suniq-pairs --no-reword", "one line\n")[:2], (1, HEAD.encode()))
-        self.assertEqual(self.sh("./suniq-pairs", "")[:2], (1, b""))
+        self.assertEqual(self.sh("./sempairs --no-reword", "one line\n")[:2], (1, HEAD.encode()))
+        self.assertEqual(self.sh("./sempairs", "")[:2], (1, b""))
 
 
 class HoldBack(unittest.TestCase):
@@ -132,15 +132,15 @@ class Train(unittest.TestCase):
                 self.read(text)
 
     def test_the_usual_cutoff_stays_while_it_finds_two_thirds(self):
-        sure, no = train.suniq.SURE, [(0.01, False)] * 100
+        sure, no = train.semuniq.SURE, [(0.01, False)] * 100
         self.assertEqual(train.advice([(sure, True)] * 7 + [(0.5, True)] * 3 + no), sure)
         self.assertLess(train.advice([(sure, True)] * 6 + [(0.5, True)] * 4 + no), sure)
         self.assertGreater(train.advice([(1, True)] * 9 + [(sure, False)] * 5 + no), sure)
 
-    def test_the_package_has_all_suniq_needs_and_how_the_judge_did(self):
+    def test_the_package_has_all_semuniq_needs_and_how_the_judge_did(self):
         got = train.package(0.62, (9, 10, 1, 40), 5000, whole=True)
-        self.assertLessEqual(set(train.suniq.PACKAGE), set(got))
-        self.assertEqual((got["sure"], got["question"]), (0.62, train.suniq.QUESTION))
+        self.assertLessEqual(set(train.semuniq.PACKAGE), set(got))
+        self.assertEqual((got["sure"], got["question"]), (0.62, train.semuniq.QUESTION))
         self.assertEqual((got["tested"], got["learned_from"]), ("found 9 of 10 same pairs, joined 1 of 40 different ones", "5000 pairs"))
         self.assertNotEqual(got["test_lines"], train.package(0.62, (9, 10, 1, 40), 5000, whole=False)["test_lines"])
         self.assertEqual({type(v) for v in got.values()}, {str, float})

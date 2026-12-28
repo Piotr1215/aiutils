@@ -1,5 +1,5 @@
 {
-  "tool": "suniq",
+  "tool": "semuniq",
   "does": "groups lines that report the same thing in other words",
   "in": "lines from files or stdin; reads all of them before it prints",
   "out": "the first line of each group, unchanged; -c, -d, -u and --group as in uniq",

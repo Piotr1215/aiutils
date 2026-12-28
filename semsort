@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""ssort: sort lines by how close they are to a meaning, closest first.
+"""semsort: sort lines by how close they are to a meaning, closest first.
 
-    git log --format=%s | ssort "something overheated" | head
-    journalctl -p err -o cat | sort -u | ssort -s "could lose data" | head
+    git log --format=%s | semsort "something overheated" | head
+    journalctl -p err -o cat | sort -u | semsort -s "could lose data" | head
 
 Prints the input's own lines, unchanged. Exit: 0, or 2 on error."""
 import argparse
@@ -13,7 +13,7 @@ import shell
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="ssort", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="semsort", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("meaning")
     ap.add_argument("files", nargs="*", metavar="FILE")
     ap.add_argument("-r", "--reverse", action="store_true", help="furthest first")
@@ -36,4 +36,4 @@ def main():
 
 
 if __name__ == "__main__":
-    shell.run("ssort", main)
+    shell.run("semsort", main)

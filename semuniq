@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""suniq: uniq for lines that say the same thing in other words.
+"""semuniq: uniq for lines that say the same thing in other words.
 
-    journalctl -p err -o cat | suniq -c | sort -rn | head
-    suniq --diff app.log              what exact rules alone would have missed
+    journalctl -p err -o cat | semuniq -c | sort -rn | head
+    semuniq --diff app.log              what exact rules alone would have missed
 
 Three steps, cheapest first. Rules join lines that differ only in times, ids
 and numbers. Closeness of meaning picks which of the rest might match. A model
 reads each such pair and decides: classif, or with --fast a smaller one that
 is quicker and leaves more lines apart, or with -m NAME one you trained with
-suniq-train. The input needs no sorting first.
+semtrain. The input needs no sorting first.
 
 Prints the input's own lines, unchanged: the first of each group, in input
 order. Exit: 0, or 2 on error or when the judge did not answer for every pair; what
@@ -33,7 +33,7 @@ QUESTION = ("Do line A and line B report the same problem or event, so that one 
 # training. At SURE it joined 1% of the different pairs in validation.
 SMALL = os.environ.get("AIUTILS_JUDGE", "same-v1:0.6b")
 SURE = 0.91
-# What a small judge needs to work as it was tested. suniq-train stores it inside
+# What a small judge needs to work as it was tested. semtrain stores it inside
 # the judge, so another default here does not change a judge made before.
 PACKAGE = {"question": QUESTION, "sure": SURE, "embedder": "embeddinggemma", "embed_prompt": "task: clustering | query: ", "close": CLOSE}
 # A number that is the message stays: exit code 1 is not exit code 0, and the
@@ -48,7 +48,7 @@ def template(line):
 
 
 def both(a, b):
-    """A pair as the small judge reads it, in training (suniq-train) and in use."""
+    """A pair as the small judge reads it, in training (semtrain) and in use."""
     return f"{a[:300]}\n{b[:300]}"
 
 
@@ -57,7 +57,7 @@ def by_small(pairs, name, question):
     out = []
     for n, (a, b) in enumerate(pairs):
         if n % 50 == 0 and sys.stderr.isatty():
-            print(f"\r\033[Ksuniq: comparing {n} of {len(pairs)} pairs", end="", file=sys.stderr, flush=True)
+            print(f"\r\033[Ksemuniq: comparing {n} of {len(pairs)} pairs", end="", file=sys.stderr, flush=True)
         out.append(model.yes(name, question, both(a, b)))
     if pairs and sys.stderr.isatty():
         print("\r\033[K", end="", file=sys.stderr, flush=True)
@@ -74,7 +74,7 @@ def by_classif(pairs, question=QUESTION):
         todo = [x for x in items if x not in p]
         for i in range(0, len(todo), 100):
             if sys.stderr.isatty():
-                print(f"\r\033[Ksuniq: comparing {i} of {len(todo)} pairs", end="", file=sys.stderr, flush=True)
+                print(f"\r\033[Ksemuniq: comparing {i} of {len(todo)} pairs", end="", file=sys.stderr, flush=True)
             try:
                 r = subprocess.run(["classif", "each", "-j", question, *todo[i:i + 100]], capture_output=True, text=True,
                                    stdin=subprocess.DEVNULL, check=False)
@@ -87,7 +87,7 @@ def by_classif(pairs, question=QUESTION):
     if sys.stderr.isatty() and items:
         print("\r\033[K", end="", file=sys.stderr, flush=True)
     if failed and len(p) < len(set(items)):
-        shell.note("suniq", failed)
+        shell.note("semuniq", failed)
     return [p.get(x) for x in items]
 
 
@@ -125,7 +125,7 @@ def root(group, i):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="suniq", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="semuniq", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", metavar="FILE")
     ap.add_argument("-c", "--count", action="store_true", help="print the group's size before its line")
     ap.add_argument("-d", "--repeated", action="store_true", help="only groups of two or more")
@@ -173,10 +173,10 @@ def main():
         out = [x + "\n" * (n < len(out)) for n, x in enumerate(out, 1)]
     sys.stdout.buffer.write("".join(x + "\n" for x in out).encode("utf-8", "surrogateescape"))
     if broken:
-        shell.note("suniq", broken)
+        shell.note("semuniq", broken)
         return shell.ERROR
     return 0
 
 
 if __name__ == "__main__":
-    shell.run("suniq", main)
+    shell.run("semuniq", main)

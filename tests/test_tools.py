@@ -21,7 +21,7 @@ import rules
 
 sys.dont_write_bytecode = True
 pii = SourceFileLoader("pii", str(ROOT / "pii")).load_module()
-suniq = SourceFileLoader("suniq", str(ROOT / "suniq")).load_module()
+semuniq = SourceFileLoader("semuniq", str(ROOT / "semuniq")).load_module()
 NAMES = {"Anna Schmidt": "person", "030 1234567": "phone_number", "a@example.com": "email", "4111": "phone_number",
          "1234 5678 9012 3456": "payment_card", "regex": "email", "[person]": "person", "person": "person", "[person], [phone]": "person", "a at b dot de": "email"}
 
@@ -48,7 +48,7 @@ print(json.dumps({"items": [{"name": x, "score": p(x)} for x in items]}))
 
 
 CARDS = {p.stem: json.loads(p.read_text()) for p in (ROOT / "cards").glob("*.json")}
-# what a judge carries, as suniq-train stores it
+# what a judge carries, as semtrain stores it
 CARRIES = {"mild": {"question": "one ticket?", "sure": 0.4, "tested": "found 9 of 10 same pairs"}, "strict": {"close": 1.01}}
 ASKED = []  # what the fake Ollama was asked to judge
 SWAP = {}   # what the fake Ollama has that the cards do not expect
@@ -214,86 +214,86 @@ class Tools(Runners):
         _, out, err = self.sh("yes a@example.com | head -50000 | ./pii --rules | head -1")
         self.assertEqual((out.count(b"\n"), err), (1, ""))
 
-    def test_ssort_orders_and_keeps_lines(self):
-        code, out, _ = self.sh("./ssort hot", b"cold\nhot hot \xff\n  hot\n")
+    def test_semsort_orders_and_keeps_lines(self):
+        code, out, _ = self.sh("./semsort hot", b"cold\nhot hot \xff\n  hot\n")
         self.assertEqual((code, out), (0, b"hot hot \xff\n  hot\ncold\n"))
-        self.assertEqual(self.sh("./ssort -r hot", "cold\nhot\n")[1], b"cold\nhot\n")
-        self.assertEqual(self.sh("./ssort hot", "\ncold\n")[1], b"cold\n\n")
+        self.assertEqual(self.sh("./semsort -r hot", "cold\nhot\n")[1], b"cold\nhot\n")
+        self.assertEqual(self.sh("./semsort hot", "\ncold\n")[1], b"cold\n\n")
 
-    def test_ssort_edges(self):
-        self.assertEqual(self.sh("./ssort hot", "")[:2], (0, b""))
-        code, out, err = self.sh("./ssort hot", "a\n", OLLAMA_HOST="127.0.0.1:1")
+    def test_semsort_edges(self):
+        self.assertEqual(self.sh("./semsort hot", "")[:2], (0, b""))
+        code, out, err = self.sh("./semsort hot", "a\n", OLLAMA_HOST="127.0.0.1:1")
         self.assertEqual((code, out), (2, b""))
         self.assertIn("Ollama does not answer", err)
 
 
-    def test_suniq_joins_by_rule_then_by_judge(self):
+    def test_semuniq_joins_by_rule_then_by_judge(self):
         text = "disk 1 full\nnet down\ndisk 2 full\n\nvolume is full\n"
-        self.assertEqual(self.sh("./suniq", text)[:2], (0, b"disk 1 full\nnet down\n"))
-        self.assertEqual(self.sh("./suniq -c", text)[1], b"      3 disk 1 full\n      1 net down\n")
-        self.assertEqual(self.sh("./suniq --rules", text)[1], b"disk 1 full\nnet down\nvolume is full\n")
-        self.assertEqual(self.sh("./suniq --diff", text)[1], b"0.90\tdisk 1 full\n\tvolume is full\n")
-        self.assertEqual(self.sh("./suniq --group", text)[1],
+        self.assertEqual(self.sh("./semuniq", text)[:2], (0, b"disk 1 full\nnet down\n"))
+        self.assertEqual(self.sh("./semuniq -c", text)[1], b"      3 disk 1 full\n      1 net down\n")
+        self.assertEqual(self.sh("./semuniq --rules", text)[1], b"disk 1 full\nnet down\nvolume is full\n")
+        self.assertEqual(self.sh("./semuniq --diff", text)[1], b"0.90\tdisk 1 full\n\tvolume is full\n")
+        self.assertEqual(self.sh("./semuniq --group", text)[1],
                          b"disk 1 full\ndisk 2 full\nvolume is full\n\nnet down\n")
-        self.assertEqual(self.sh("./suniq -d", text)[1], b"disk 1 full\n")
-        self.assertEqual(self.sh("./suniq -u", text)[1], b"net down\n")
+        self.assertEqual(self.sh("./semuniq -d", text)[1], b"disk 1 full\n")
+        self.assertEqual(self.sh("./semuniq -u", text)[1], b"net down\n")
 
-    def test_suniq_keeps_apart_what_the_judge_doubts(self):
-        self.assertEqual(self.sh("./suniq", "a maybe\nb maybe\n")[1], b"a maybe\nb maybe\n")
-        self.assertEqual(self.sh("./suniq -t 0.5", "a maybe\nb maybe\n")[1], b"a maybe\n")
+    def test_semuniq_keeps_apart_what_the_judge_doubts(self):
+        self.assertEqual(self.sh("./semuniq", "a maybe\nb maybe\n")[1], b"a maybe\nb maybe\n")
+        self.assertEqual(self.sh("./semuniq -t 0.5", "a maybe\nb maybe\n")[1], b"a maybe\n")
 
-    def test_suniq_without_a_model_prints_the_rules_groups_and_exits_2(self):
+    def test_semuniq_without_a_model_prints_the_rules_groups_and_exits_2(self):
         for env, text in (({}, "BREAK 1\nBREAK 2\nx\n"), ({"OLLAMA_HOST": "127.0.0.1:1"}, "BREAK 1\nBREAK 2\nx\n")):
-            code, out, err = self.sh("./suniq", text, **env)
+            code, out, err = self.sh("./semuniq", text, **env)
             self.assertEqual((code, out), (2, b"BREAK 1\nx\n"))
             self.assertRegex(err, "rules only|no answer from classif")
 
-    def test_suniq_fast_asks_only_the_small_judge(self):
+    def test_semuniq_fast_asks_only_the_small_judge(self):
         for text, want in (("BREAK twin\nmy twin\n", b"BREAK twin\n"), ("BREAK alien\nmy alien\n", b"BREAK alien\nmy alien\n"),
                            ("BREAK full\nis full\n", b"BREAK full\nis full\n")):
-            self.assertEqual(self.sh("./suniq --fast", text), (0, want, ""), text)
-        self.assertEqual(self.sh("./suniq --fast -t 0.4", "a full\nis full\n")[1], b"a full\n")
+            self.assertEqual(self.sh("./semuniq --fast", text), (0, want, ""), text)
+        self.assertEqual(self.sh("./semuniq --fast -t 0.4", "a full\nis full\n")[1], b"a full\n")
 
-    def test_suniq_m_uses_the_question_and_the_cutoff_the_judge_carries(self):
+    def test_semuniq_m_uses_the_question_and_the_cutoff_the_judge_carries(self):
         text = "a full\nis full\n"
         ASKED.clear()
-        self.assertEqual(self.sh("./suniq -m mild", text), (0, b"a full\n", ""))
+        self.assertEqual(self.sh("./semuniq -m mild", text), (0, b"a full\n", ""))
         self.assertEqual({x["model"] for x in ASKED}, {"mild"})
         self.assertIn("system\none ticket?<", ASKED[0]["prompt"])
-        self.assertEqual(self.sh("./suniq -m mild -t 0.6", text)[1], text.encode())
-        self.assertEqual(self.sh("./suniq -m strict -t 0.4", text)[1], text.encode())
+        self.assertEqual(self.sh("./semuniq -m mild -t 0.6", text)[1], text.encode())
+        self.assertEqual(self.sh("./semuniq -m strict -t 0.4", text)[1], text.encode())
 
-    def test_suniq_m_with_a_judge_that_carries_nothing_is_fast_with_that_judge(self):
+    def test_semuniq_m_with_a_judge_that_carries_nothing_is_fast_with_that_judge(self):
         for text in ("a twin\nmy twin\n", "a full\nis full\n"):
-            self.assertEqual(self.sh("./suniq -m plain", text), self.sh("./suniq --fast", text, AIUTILS_JUDGE="plain"))
+            self.assertEqual(self.sh("./semuniq -m plain", text), self.sh("./semuniq --fast", text, AIUTILS_JUDGE="plain"))
         ASKED.clear()
-        self.sh("./suniq -m plain", "a twin\nmy twin\n")
-        self.assertIn(suniq.QUESTION, ASKED[0]["prompt"])
+        self.sh("./semuniq -m plain", "a twin\nmy twin\n")
+        self.assertIn(semuniq.QUESTION, ASKED[0]["prompt"])
 
-    def test_suniq_m_without_that_model_exits_2(self):
-        code, out, err = self.sh("./suniq -m missing", "a twin\nmy twin\n")
+    def test_semuniq_m_without_that_model_exits_2(self):
+        code, out, err = self.sh("./semuniq -m missing", "a twin\nmy twin\n")
         self.assertEqual((code, out), (2, b"a twin\nmy twin\n"))
         self.assertIn("rules only", err)
 
-    def test_suniq_fast_without_its_model_exits_2(self):
-        code, out, err = self.sh("./suniq --fast", "a twin\nmy twin\n", AIUTILS_JUDGE="missing")
+    def test_semuniq_fast_without_its_model_exits_2(self):
+        code, out, err = self.sh("./semuniq --fast", "a twin\nmy twin\n", AIUTILS_JUDGE="missing")
         self.assertEqual((code, out), (2, b"a twin\nmy twin\n"))
         self.assertIn("rules only", err)
 
-    def test_suniq_says_when_the_judge_left_pairs_out(self):
-        code, out, err = self.sh("./suniq", "a full\nis full\nSLOW full\n")
+    def test_semuniq_says_when_the_judge_left_pairs_out(self):
+        code, out, err = self.sh("./semuniq", "a full\nis full\nSLOW full\n")
         self.assertEqual((code, out), (2, b"a full\nSLOW full\n"))
         self.assertIn("no answer from classif", err)
 
-    def test_suniq_asks_again_while_the_judge_loads(self):
-        self.assertEqual(self.sh("./suniq", "COLD full\nis full\n"), (0, b"COLD full\n", ""))
+    def test_semuniq_asks_again_while_the_judge_loads(self):
+        self.assertEqual(self.sh("./semuniq", "COLD full\nis full\n"), (0, b"COLD full\n", ""))
 
-    def test_suniq_edges(self):
-        self.assertEqual(self.sh("./suniq", "")[:2], (0, b""))
-        self.assertEqual(self.sh("./suniq", b"\xff one\n")[:2], (0, b"\xff one\n"))
+    def test_semuniq_edges(self):
+        self.assertEqual(self.sh("./semuniq", "")[:2], (0, b""))
+        self.assertEqual(self.sh("./semuniq", b"\xff one\n")[:2], (0, b"\xff one\n"))
 
-    def test_suniq_template_keeps_numbers_that_are_the_message(self):
-        same = suniq.template
+    def test_semuniq_template_keeps_numbers_that_are_the_message(self):
+        same = semuniq.template
         for a, b in (("job 1 took 3.5s", "job 22 took 4s"), ("at 0x7f3a", "at 0x11"), ("from fe80::1:2:3 ok", "from 2a02:e4c0::7:1 ok"),
                      ("id 94acd46598d9fa3a", "id edf87aff4412deb4")):
             self.assertEqual(same(a), same(b))
@@ -307,7 +307,7 @@ class Cards(Runners):
         SWAP.clear()
 
     def test_each_tool_has_a_card_as_text_and_as_json(self):
-        self.assertEqual(set(CARDS), {"pii", "ssort", "suniq"})
+        self.assertEqual(set(CARDS), {"pii", "semsort", "semuniq"})
         for tool, card in CARDS.items():
             code, out, err = self.sh(f"./{tool} --card")
             self.assertEqual((code, err), (0, ""), tool)
@@ -318,32 +318,32 @@ class Cards(Runners):
 
     def test_the_card_names_the_versions_the_tools_run(self):
         """A new model needs new figures: measure again, then change both."""
-        code = {t: (ROOT / t).read_text() for t in ("aiutilsd", "ssort", "suniq")}
-        (pii,), (ssort,), (close, _, fast) = (CARDS[t]["models"] for t in ("pii", "ssort", "suniq"))
+        code = {t: (ROOT / t).read_text() for t in ("aiutilsd", "semsort", "semuniq")}
+        (pii,), (semsort,), (close, _, fast) = (CARDS[t]["models"] for t in ("pii", "semsort", "semuniq"))
         self.assertIn(f'MODEL = "{pii["name"]}"', code["aiutilsd"])
         self.assertIn(f'REVISION = "{pii["version"]}"', code["aiutilsd"])
-        self.assertIn(f'default="{ssort["name"].removesuffix(":latest")}"', code["ssort"])
-        self.assertEqual((close["name"], close["version"]), (ssort["name"], ssort["version"]))
-        self.assertIn(f'"{fast["name"]}"', code["suniq"])
+        self.assertIn(f'default="{semsort["name"].removesuffix(":latest")}"', code["semsort"])
+        self.assertEqual((close["name"], close["version"]), (semsort["name"], semsort["version"]))
+        self.assertIn(f'"{fast["name"]}"', code["semuniq"])
 
     def test_the_card_says_when_another_model_is_installed(self):
-        self.assertNotIn(b"ANOTHER", self.sh("./ssort --card")[1])
+        self.assertNotIn(b"ANOTHER", self.sh("./semsort --card")[1])
         SWAP["gone"] = "embeddinggemma:latest"
-        self.assertIn(b"not installed", self.sh("./ssort --card")[1])
+        self.assertIn(b"not installed", self.sh("./semsort --card")[1])
         SWAP["new"] = ["embeddinggemma:latest"]
-        self.assertIn(b"ANOTHER VERSION", self.sh("./ssort --card")[1])
-        self.assertEqual(json.loads(self.sh("./ssort --card -j")[1])["models"][0]["installed"], "other")
-        code, out, _ = self.sh("./ssort --card -j", OLLAMA_HOST="127.0.0.1:9")
+        self.assertIn(b"ANOTHER VERSION", self.sh("./semsort --card")[1])
+        self.assertEqual(json.loads(self.sh("./semsort --card -j")[1])["models"][0]["installed"], "other")
+        code, out, _ = self.sh("./semsort --card -j", OLLAMA_HOST="127.0.0.1:9")
         self.assertEqual((code, json.loads(out)["models"][0]["installed"]), (0, "unknown"))
 
     def test_the_card_of_a_judge_says_what_it_carries(self):
-        out = self.sh("./suniq -m mild --card")[1]
+        out = self.sh("./semuniq -m mild --card")[1]
         for want in (b"JUDGE mild", b"decides: one ticket?", b"at least 0.40 sure", b"tested: found 9 of 10 same pairs", b"not about this judge"):
             self.assertIn(want, out)
-        self.assertEqual(json.loads(self.sh("./suniq --card -j -m mild")[1])["judge"], {"name": "mild", **CARRIES["mild"]})
-        self.assertIn(b"how good it is is not known", self.sh("./suniq --card -m plain")[1])
-        self.assertEqual(self.sh("./suniq --card -m missing")[0], 2)
-        for command in ("./suniq --card", "./ssort --card -m plain"):
+        self.assertEqual(json.loads(self.sh("./semuniq --card -j -m mild")[1])["judge"], {"name": "mild", **CARRIES["mild"]})
+        self.assertIn(b"how good it is is not known", self.sh("./semuniq --card -m plain")[1])
+        self.assertEqual(self.sh("./semuniq --card -m missing")[0], 2)
+        for command in ("./semuniq --card", "./semsort --card -m plain"):
             self.assertNotIn(b"JUDGE", self.sh(command)[1])
 
     def test_the_card_counts_what_the_rules_find(self):
@@ -351,13 +351,13 @@ class Cards(Runners):
         self.assertTrue(CARDS["pii"]["measured"][0]["result"].startswith(f"{found} of "))
 
     def test_after_two_dashes_card_is_text(self):
-        self.assertEqual(self.sh("./ssort -- --card", "a\n"), (0, b"a\n", ""))
+        self.assertEqual(self.sh("./semsort -- --card", "a\n"), (0, b"a\n", ""))
 
 
 class Shell(Runners):
     """What every command owes the shell. A new one joins by a line in COMMANDS."""
 
-    COMMANDS = ("./pii", "./pii --mask", "./ssort hot", "./suniq", "./suniq-pairs")
+    COMMANDS = ("./pii", "./pii --mask", "./semsort hot", "./semuniq", "./sempairs")
     TEXT = b"Anna Schmidt \xff\r\nhot tea\n"
 
     def test_pipe_file_dash_and_redirect_give_the_same_output(self):

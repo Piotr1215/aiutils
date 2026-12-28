@@ -105,13 +105,13 @@ def embeddings(texts, name):
 
 
 def package(name):
-    """What suniq-train stored inside the judge: its question, its cutoff, how it did. {} for a model that carries nothing."""
+    """What semtrain stored inside the judge: its question, its cutoff, how it did. {} for a model that carries nothing."""
     info = ollama("/api/show", {"model": name})["model_info"]
     return {k.removeprefix("aiutils."): v for k, v in info.items() if k.startswith("aiutils.")}
 
 
 def prompt(question, text):
-    """What the small judge reads, in training (suniq-train) and in use."""
+    """What the small judge reads, in training (semtrain) and in use."""
     return (f"<|im_start|>system\n{question}<|im_end|>\n<|im_start|>user\n{text}<|im_end|>\n"
             "<|im_start|>assistant\n<think>\n\n</think>\n\n")
 

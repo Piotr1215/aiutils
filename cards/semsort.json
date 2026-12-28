@@ -1,5 +1,5 @@
 {
-  "tool": "ssort",
+  "tool": "semsort",
   "does": "sorts lines by how close they are to a meaning",
   "in": "lines from files or stdin; reads all of them before it prints",
   "out": "the same lines, closest first; -s puts the closeness before each",

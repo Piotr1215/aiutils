@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""suniq-pairs: look-alike lines from your own text, to teach suniq what counts as the same.
+"""sempairs: look-alike lines from your own text, to teach semuniq what counts as the same.
 
-    journalctl --since -14days | suniq-pairs -k 5 > pairs.tsv
-    suniq-pairs -q "Would one support case cover both tickets?" < tickets.txt > pairs.tsv
+    journalctl --since -14days | sempairs -k 5 > pairs.tsv
+    sempairs -q "Would one support case cover both tickets?" < tickets.txt > pairs.tsv
 
-Picks pairs that are close in meaning, as suniq does, and classif answers
+Picks pairs that are close in meaning, as semuniq does, and classif answers
 QUESTION for each. Few lines of a real log say the same in other words, so for
 two thirds of the training pairs a local model writes line B: one that means the
 same, and one that only looks like it. The check and test pairs are all your own lines.
 Columns: answer, p(yes), set, from, line A, line B. The answer
 is same, different, or ? where classif is unsure. The answers are your
-definition: read them, change the ones you disagree with, then run suniq-train.
+definition: read them, change the ones you disagree with, then run semtrain.
 It leaves out the pairs that still say ?.
 
 A set of its own, test, shows what the training did. It holds whole files, or
@@ -52,9 +52,9 @@ Write two lines B, as someone else or another program would write them, in their
 "different": line B is about the same topic and looks similar, but the answer to the question is no."""
 SCHEMA = {"type": "object", "properties": {"same": {"type": "string"}, "different": {"type": "string"}}, "required": ["same", "different"]}
 
-loader = SourceFileLoader("suniq", str(Path(__file__).resolve().parent / "suniq"))
-suniq = module_from_spec(spec_from_loader("suniq", loader))
-loader.exec_module(suniq)
+loader = SourceFileLoader("semuniq", str(Path(__file__).resolve().parent / "semuniq"))
+semuniq = module_from_spec(spec_from_loader("semuniq", loader))
+loader.exec_module(semuniq)
 
 
 def sources(files, key):
@@ -68,7 +68,7 @@ def sources(files, key):
                 continue
             words = x.split()
             word = re.sub(r"(\[\d+\])?:?$", "", words[key - 1]) if key and len(words) >= key else "-"
-            found.setdefault(suniq.template(x), (x, word if key else name if len(files) > 1 else "-"))
+            found.setdefault(semuniq.template(x), (x, word if key else name if len(files) > 1 else "-"))
     return list(found.values())
 
 
@@ -105,12 +105,12 @@ def hold_back(rows, rng):
 
 
 def look_alikes(rows, want, rng):
-    """Pairs suniq would ask about, evenly from barely close to nearly equal."""
-    vectors = model.embeddings([f"task: clustering | query: {suniq.template(x)}" for x, _ in rows], "embeddinggemma")
+    """Pairs semuniq would ask about, evenly from barely close to nearly equal."""
+    vectors = model.embeddings([f"task: clustering | query: {semuniq.template(x)}" for x, _ in rows], "embeddinggemma")
     near = [[] for _ in rows]
     for i, v in enumerate(vectors):
         for j in range(i):
-            if (s := math.sumprod(v, vectors[j])) >= suniq.CLOSE:
+            if (s := math.sumprod(v, vectors[j])) >= semuniq.CLOSE:
                 near[i].append((s, j))
                 near[j].append((s, i))
     bins = collections.defaultdict(set)
@@ -137,7 +137,7 @@ def reworded(rows, want, question, writer, key, rng):
         if len(out) >= want:
             break
         if n % 20 == 0 and sys.stderr.isatty():
-            shell.note("suniq-pairs", f"{len(out)} of {want} lines reworded")
+            shell.note("sempairs", f"{len(out)} of {want} lines reworded")
         text = " ".join(x.split()[key:])
         if not text:
             continue
@@ -154,12 +154,12 @@ def reworded(rows, want, question, writer, key, rng):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="suniq-pairs", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="sempairs", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", metavar="FILE")
     ap.add_argument("-k", "--key", type=int, metavar="N", help="word N of each line names its program, and the message follows it: 5 in journalctl's and syslog's lines")
     ap.add_argument("-n", "--pairs", type=int, default=11000, metavar="N", help="at most this many pairs (default: 11000)")
-    ap.add_argument("-q", "--question", default=suniq.QUESTION, help="what makes two lines the same: a question about line A and line B "
-                    "that yes answers (default: suniq's own, whether both report the same problem)")
+    ap.add_argument("-q", "--question", default=semuniq.QUESTION, help="what makes two lines the same: a question about line A and line B "
+                    "that yes answers (default: semuniq's own, whether both report the same problem)")
     ap.add_argument("--reword", metavar="MODEL", default="gemma4:e4b", help="the model in Ollama that writes lines (default: gemma4:e4b)")
     ap.add_argument("--no-reword", dest="reword", action="store_const", const=None, help="only your own lines; the judge learns less from as many pairs")
     a = ap.parse_args()
@@ -175,27 +175,27 @@ def main():
     new = reworded(held["train"], learn * 2 // 3, a.question, a.reword, a.key or 0, rng) if a.reword and held["train"] else []
     pairs = [("train", *p) for p in new] + [(s, *p) for s, n in {**want, "train": learn - len(new)}.items() for p in look_alikes(held[s], n, rng)]
     if len(pairs) < a.pairs / 2 and sys.stderr.isatty():
-        shell.note("suniq-pairs", f"only {len(pairs)} pairs from {len(rows)} different lines, more text would give more")
+        shell.note("sempairs", f"only {len(pairs)} pairs from {len(rows)} different lines, more text would give more")
     rng.shuffle(pairs)   # stopped early, the file still has all three sets
     print("answer\tp\tset\tfrom\tline A\tline B", flush=True)
     missing = 0
     for i in range(0, len(pairs), 100):
         part = pairs[i:i + 100]
-        answers = suniq.by_classif([(x, y) for _, (x, _), (y, _) in part], a.question)
+        answers = semuniq.by_classif([(x, y) for _, (x, _), (y, _) in part], a.question)
         for (s, (x, at), (y, other)), p in zip(part, answers):
             word = "?" if p is None or NO < p < YES else "same" if p >= YES else "different"
             print(word, "" if p is None else f"{p:.2f}", s, at if at == other else f"{at}, {other}", x, y, sep="\t")
         sys.stdout.flush()
         missing += answers.count(None)
         if sys.stderr.isatty():
-            shell.note("suniq-pairs", f"{i + len(part)} of {len(pairs)} pairs answered")
+            shell.note("sempairs", f"{i + len(part)} of {len(pairs)} pairs answered")
         if missing == i + len(part):
             raise RuntimeError("classif gave no answer")
     if missing:
-        shell.note("suniq-pairs", f"{missing} pairs got no answer from classif and say ?")
+        shell.note("sempairs", f"{missing} pairs got no answer from classif and say ?")
         return shell.ERROR
     return shell.FOUND if pairs else shell.NONE
 
 
 if __name__ == "__main__":
-    shell.run("suniq-pairs", main)
+    shell.run("sempairs", main)

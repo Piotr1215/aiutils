@@ -3,16 +3,16 @@
 # requires-python = "==3.12.*"
 # dependencies = ["torch==2.8.0", "transformers==4.57.6", "peft==0.19.1"]
 # ///
-"""suniq-train: teach suniq's small judge what counts as the same.
+"""semtrain: teach semuniq's small judge what counts as the same.
 
-    journalctl --since -14days | suniq-pairs -k 5 > pairs.tsv     # read and correct it
-    suniq-train my-judge pairs.tsv
-    journalctl -p err -n 500 | suniq -m my-judge
+    journalctl --since -14days | sempairs -k 5 > pairs.tsv     # read and correct it
+    semtrain my-judge pairs.tsv
+    journalctl -p err -n 500 | semuniq -m my-judge
 
-Trains a LoRA add-on for Qwen3 0.6B on the pairs of suniq-pairs, as long as it
+Trains a LoRA add-on for Qwen3 0.6B on the pairs of sempairs, as long as it
 gets better on the check pairs, merges it into the model and gives that to
 Ollama as NAME. The question, the cutoff that fits this judge and its test
-result are stored in it, so suniq -m NAME needs nothing else, and ollama cp
+result are stored in it, so semuniq -m NAME needs nothing else, and ollama cp
 copies all of it. Prints how the model did on the test pairs before and after.
 
 Needs an NVIDIA card with 4 GB free, and Qwen3 0.6B twice: from Hugging Face,
@@ -43,13 +43,13 @@ RANK, RATE, BATCH, SEED = 16, 2e-4, 16, 42
 WRONG = 0.02    # of the different check pairs a judge may join; with some 200 of them, 1% would hang on two odd pairs
 FREE = 4        # GB on the card
 
-loader = SourceFileLoader("suniq", str(pathlib.Path(__file__).resolve().parent / "suniq"))
-suniq = module_from_spec(spec_from_loader("suniq", loader))
-loader.exec_module(suniq)
+loader = SourceFileLoader("semuniq", str(pathlib.Path(__file__).resolve().parent / "semuniq"))
+semuniq = module_from_spec(spec_from_loader("semuniq", loader))
+loader.exec_module(semuniq)
 
 
 def note(message):
-    shell.note("suniq-train", message)
+    shell.note("semtrain", message)
 
 
 def read(path):
@@ -78,10 +78,10 @@ def cutoff(scored, wrong=WRONG):
 
 
 def advice(scored):
-    """The cutoff to use: suniq's own while that finds at least two thirds as much as the lower one that fits
+    """The cutoff to use: semuniq's own while that finds at least two thirds as much as the lower one that fits
     this judge. A missed join only repeats a line, a wrong one hides a problem, so the lower one is for a judge that needs it."""
     fits = cutoff(scored)
-    return suniq.SURE if fits <= suniq.SURE and counts(scored, suniq.SURE)[0] >= 2 / 3 * counts(scored, fits)[0] else fits
+    return semuniq.SURE if fits <= semuniq.SURE and counts(scored, semuniq.SURE)[0] >= 2 / 3 * counts(scored, fits)[0] else fits
 
 
 def shares(pairs):
@@ -98,9 +98,9 @@ def counts(scored, sure):
 
 
 def package(sure, tested, learned, whole):
-    """What the judge carries: how suniq must ask it, and how it did."""
+    """What the judge carries: how semuniq must ask it, and how it did."""
     found, yes, wrong, no = tested
-    return {**suniq.PACKAGE, "sure": sure, "tested": f"found {found} of {yes} same pairs, joined {wrong} of {no} different ones",
+    return {**semuniq.PACKAGE, "sure": sure, "tested": f"found {found} of {yes} same pairs, joined {wrong} of {no} different ones",
             "test_lines": "from sources it did not learn from" if whole else "from the sources it learned from, so expect less on new ones",
             "learned_from": f"{learned} pairs"}
 
@@ -151,7 +151,7 @@ class Judge:
 
     def logits(self, pairs):
         """The model's next-token scores after each pair, where yes or no comes."""
-        x = self.tokenizer([model.prompt(suniq.QUESTION, suniq.both(a, b)) for a, b, _ in pairs], return_tensors="pt", padding=True).to("cuda")
+        x = self.tokenizer([model.prompt(semuniq.QUESTION, semuniq.both(a, b)) for a, b, _ in pairs], return_tensors="pt", padding=True).to("cuda")
         return self.net(**x, logits_to_keep=1).logits[:, -1].float()
 
     def score(self, pairs):
@@ -214,10 +214,10 @@ class Judge:
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="suniq-train", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="semtrain", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("name", metavar="NAME", help="what Ollama will call the new judge")
-    ap.add_argument("pairs", metavar="PAIRS", help="the file from suniq-pairs, with the answers as you want them")
-    ap.add_argument("-p", "--passes", type=int, default=1, metavar="N", help="at most this many passes over the pairs (default: 1, enough for the 11,000 of suniq-pairs)")
+    ap.add_argument("pairs", metavar="PAIRS", help="the file from sempairs, with the answers as you want them")
+    ap.add_argument("-p", "--passes", type=int, default=1, metavar="N", help="at most this many passes over the pairs (default: 1, enough for the 11,000 of sempairs)")
     a = ap.parse_args()
     if a.passes < 1:
         ap.error("-p must be 1 or more")
@@ -230,11 +230,11 @@ def main():
     after, fits = judge.score(sets["test"]), advice(judge.score(sets["check"]))
     judge.give_to_ollama(a.name, like, package(fits, counts(after, fits), len(sets["train"]), whole))
     seen = sets["test"][:20]
-    off = sum(abs(model.yes(a.name, suniq.QUESTION, suniq.both(x, y)) - p) for (x, y, _), (p, _) in zip(seen, after)) / len(seen)
+    off = sum(abs(model.yes(a.name, semuniq.QUESTION, semuniq.both(x, y)) - p) for (x, y, _), (p, _) in zip(seen, after)) / len(seen)
     if off > 0.05:
         raise RuntimeError(f"{a.name} answers differently in Ollama than in training, by {off:.2f} on average: do not use it")
     print(f"{'test pairs':32}before      after")
-    for sure in dict.fromkeys((suniq.SURE, fits)):
+    for sure in dict.fromkeys((semuniq.SURE, fits)):
         (found, yes, wrong, no), (found2, _, wrong2, _) = counts(before, sure), counts(after, sure)
         print(f"-t {sure:<5.2f} same, found           {f'{found}/{yes}':12}{found2}/{yes}")
         print(f"         different, joined     {f'{wrong}/{no}':12}{wrong2}/{no}")
@@ -242,9 +242,9 @@ def main():
         print("It finds too few of the same pairs to be of use. It needs more pairs that say same.")
     if not whole:
         print("The test lines come from the same sources as the training, so expect less on new ones.")
-    print(f"suniq -m {a.name}")
+    print(f"semuniq -m {a.name}")
     return 0
 
 
 if __name__ == "__main__":
-    shell.run("suniq-train", main)
+    shell.run("semtrain", main)

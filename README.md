@@ -5,46 +5,46 @@ Small local models as Unix commands, in the spirit of coreutils and moreutils. T
 | Command | What it does | Runner |
 | --- | --- | --- |
 | `pii` | Finds or masks personal data, with exact rules and a model side by side | `aiutilsd`, [GLiNER2-PII](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi) on the CPU |
-| `suniq` | Groups lines that say the same thing in other words, with `uniq`'s flags | Ollama, then `classif` as judge |
-| `ssort` | Sorts lines by closeness to a meaning | Ollama, `embeddinggemma` |
+| `semuniq` | Groups lines that say the same thing in other words, with `uniq`'s flags | Ollama, then `classif` as judge |
+| `semsort` | Sorts lines by closeness to a meaning | Ollama, `embeddinggemma` |
 
 [classif](https://github.com/Piotr1215/classif) is the `test` of the family: one question, one text, one exit code.
 
 ```bash
-git diff | pii                                    # line:col, kind, text, who caught it
-pii --mask < mail.txt | ssort "wants an answer"   # commands chain
-pii --diff notes/*.md                             # what only one side caught
-journalctl -p err -o cat | suniq -c | sort -rn    # which problems, how often
-suniq --diff app.log                              # what rules alone would miss
-pii -q draft.md && echo "do not post this"        # exit 0 found, 1 nothing, 2 error
+git diff | pii                                      # line:col, kind, text, who caught it
+pii --mask < mail.txt | semsort "wants an answer"   # commands chain
+pii --diff notes/*.md                               # what only one side caught
+journalctl -p err -o cat | semuniq -c | sort -rn    # which problems, how often
+semuniq --diff app.log                              # what rules alone would miss
+pii -q draft.md && echo "do not post this"          # exit 0 found, 1 nothing, 2 error
 ```
 
 ## Rules and model
 
 Neither side is enough. In `examples/mail.txt` the rules find 4 of 10 items, the ones with a fixed form. The model adds the names, the street, the local phone number and the birthday. The rules check the model in turn: a guess that cannot be an e-mail address is dropped, and a card number whose checksum fails is `disputed`.
 
-`suniq` works the same way. Rules join lines that differ only in times, ids and numbers. Closeness of meaning picks the pairs worth a question, and `classif` decides each one. Closeness alone cannot: "connection refused" and "wrong password" are close in topic and are different problems. With `--fast` a 0.6B model trained on `classif`'s answers decides instead. It takes 1.3 GB of memory where classif's model takes 8, and it leaves more lines apart. It learned from one machine's private logs, so its weights are not published.
+`semuniq` works the same way. Rules join lines that differ only in times, ids and numbers. Closeness of meaning picks the pairs worth a question, and `classif` decides each one. Closeness alone cannot: "connection refused" and "wrong password" are close in topic and are different problems. With `--fast` a 0.6B model trained on `classif`'s answers decides instead. It takes 1.3 GB of memory where classif's model takes 8, and it leaves more lines apart. It learned from one machine's private logs, so its weights are not published.
 
 `pii` misses things. Read the text yourself before you publish it.
 
-## Teach suniq
+## Teach semuniq
 
 The small judge behind `--fast` is trained on pairs of lines with an answer each, so it can learn another idea of "the same" from yours. The command and its flags stay as they are.
 
 ```bash
-journalctl --since -14days | suniq-pairs -k 5 > pairs.tsv   # classif answers each pair: same, different or ?
-$EDITOR pairs.tsv                                           # the answers are the definition, so correct them
-suniq-train my-judge pairs.tsv                              # learns from them, and shows before and after
-journalctl -p err -n 500 | suniq -m my-judge -c
+journalctl --since -14days | sempairs -k 5 > pairs.tsv   # classif answers each pair: same, different or ?
+$EDITOR pairs.tsv                                        # the answers are the definition, so correct them
+semtrain my-judge pairs.tsv                              # learns from them, and shows before and after
+journalctl -p err -n 500 | semuniq -m my-judge -c
 ```
 
-The name is all you need. `suniq-train` stores the rest inside the Ollama model: the question, the cutoff that fits this judge, the embedding model that picks the pairs, and how it did on the test. `ollama cp` copies all of it, and `suniq -m my-judge --card` prints it.
+The name is all you need. `semtrain` stores the rest inside the Ollama model: the question, the cutoff that fits this judge, the embedding model that picks the pairs, and how it did on the test. `ollama cp` copies all of it, and `semuniq -m my-judge --card` prints it.
 
 On a laptop with a 12 GB card, 11,000 pairs took about an hour to make and 15 minutes to learn. Nothing leaves the machine.
 
 ### The examples
 
-`suniq-pairs` picks pairs that are close in meaning, the ones `suniq` would ask about. From a small log:
+`sempairs` picks pairs that are close in meaning, the ones `semuniq` would ask about. From a small log:
 
 | answer | p | line A | line B |
 |---|---|---|---|
@@ -58,7 +58,7 @@ Few lines of a real log say the same in other words, so for two thirds of the tr
 
 ### The training
 
-`suniq-train` leaves the 596 million weights of [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) as they are and trains a LoRA add-on of 10 million. Then it merges the two and gives the result to Ollama. The answer is one token, yes or no, and only that token is trained.
+`semtrain` leaves the 596 million weights of [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) as they are and trains a LoRA add-on of 10 million. Then it merges the two and gives the result to Ollama. The answer is one token, yes or no, and only that token is trained.
 
 The test comes from pairs kept out of the training. With `-k` those are whole programs, so the judge meets lines of programs it never saw. A second set, also kept out, helps to pick the cutoff. The numbers say how often the judge agrees with the answers in the file, so they are as good as those answers.
 
@@ -75,8 +75,8 @@ All judges below were tested on the same pairs, from programs none of them was t
 | 9,032 pairs from the commands above, 43% same | 77 | 5 |
 | 9,328 pairs, 49% same (`same-v1`, the default) | 96 | 4 |
 
-- Bring many examples from many programs. `suniq-train` gives both answers equal weight, but it cannot make up for text that is missing.
-- Train on lines as `suniq` will read them. The third judge learned from lines with a date and a program in front, the test lines have none. With a date in front it finds 110 and joins 28, `same-v1` 103 and 17.
+- Bring many examples from many programs. `semtrain` gives both answers equal weight, but it cannot make up for text that is missing.
+- Train on lines as `semuniq` will read them. The third judge learned from lines with a date and a program in front, the test lines have none. With a date in front it finds 110 and joins 28, `same-v1` 103 and 17.
 - Look for a word or a form that gives the answer away. In an early version the reworded lines had no date, and pairs with such a line said `same` four times as often as the others. A missing date hinted at the answer, and it has nothing to do with the problem. Now a reworded line gets the date and program of a real one. A customer name can do the same.
 
 `pairs.tsv` holds your lines, and the model has learned from them. Git ignores `*.tsv` here. Share neither unless you would share the lines.
@@ -100,9 +100,9 @@ Needs Python 3.12, `uv`, Ollama and [classif](https://github.com/Piotr1215/class
 ```bash
 ollama pull embeddinggemma
 uvx --from huggingface_hub hf download fastino/gliner2-privacy-filter-PII-multi --revision bb79244e189b0b5ae62b0abe00922b5931800864
-ln -s "$PWD/pii" "$PWD/ssort" "$PWD"/suniq* ~/.local/bin/
+ln -s "$PWD/pii" "$PWD"/sem* ~/.local/bin/
 ```
 
-`suniq-pairs` also needs `ollama pull gemma4:e4b`. `suniq-train` needs an NVIDIA card with 4 GB free and `ollama pull qwen3:0.6b`. Its libraries and the model it starts from are fetched on the first run and take 8 GB of disk.
+`sempairs` also needs `ollama pull gemma4:e4b`. `semtrain` needs an NVIDIA card with 4 GB free and `ollama pull qwen3:0.6b`. Its libraries and the model it starts from are fetched on the first run and take 8 GB of disk.
 
 Tests need no model: `python3 -m unittest discover -s tests`
