@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 import pathlib
+import signal
 import socketserver
 import subprocess
 import sys
@@ -62,7 +63,7 @@ class Embed(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class Tools(unittest.TestCase):
+class Runners(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory()
@@ -91,6 +92,8 @@ class Tools(unittest.TestCase):
                            env={**self.env, **env}, timeout=30)
         return r.returncode, r.stdout, r.stderr.decode()
 
+
+class Tools(Runners):
     def test_each_finding_says_who_caught_it(self):
         code, out, _ = self.sh("./pii", "x\nAnna Schmidt, a@example.com, 192.168.1.1\n")
         self.assertEqual((code, out.decode().splitlines()),
@@ -219,6 +222,60 @@ class Tools(unittest.TestCase):
         for a, b in (("exit code 0", "exit code 1"), ('GET /" 200 5', 'GET /" 500 5'), ("error -2", "error -13"),
                      ("deadbeef", "facade")):
             self.assertNotEqual(same(a), same(b))
+
+
+class Shell(Runners):
+    """What every command owes the shell. A new one joins by a line in COMMANDS."""
+
+    COMMANDS = ("./pii", "./pii --mask", "./ssort hot", "./suniq")
+    TEXT = b"Anna Schmidt \xff\r\nhot tea\n"
+
+    def test_pipe_file_dash_and_redirect_give_the_same_output(self):
+        file = pathlib.Path(self.dir.name, "text")
+        file.write_bytes(self.TEXT)
+        for c in self.COMMANDS:
+            want = self.sh(c, self.TEXT)
+            self.assertTrue(want[1])
+            for form in (f"{c} {file}", f"{c} < {file}", f"cat {file} | {c} -"):
+                self.assertEqual(self.sh(form)[:2], want[:2], form)
+
+    def test_results_on_stdout_and_nothing_on_stderr(self):
+        for c in self.COMMANDS:
+            self.assertEqual(self.sh(c, self.TEXT)[2], "")
+
+    def test_empty_input_is_no_output_and_no_error(self):
+        for c in self.COMMANDS:
+            code, out, err = self.sh(c, "")
+            self.assertEqual((code == 2, out, err), (False, b"", ""))
+
+    def test_a_missing_file_is_exit_2_and_one_line_on_stderr(self):
+        for c in self.COMMANDS:
+            code, out, err = self.sh(f"{c} /nonexistent")
+            self.assertEqual((code, out, err.count("\n")), (2, b"", 1), err)
+            self.assertTrue(err.startswith(c.split()[0][2:] + ": "), err)
+
+    def test_a_bad_flag_is_exit_2(self):
+        for c in self.COMMANDS:
+            self.assertEqual(self.sh(f"{c} --nope", "x")[0], 2)
+
+    def test_a_reader_that_leaves_early_ends_it_quietly(self):
+        for c in self.COMMANDS:
+            _, _, err = self.sh(f"yes 'Anna Schmidt hot' | head -3000 | awk '{{print $0, NR}}' | {c} | head -1")
+            self.assertEqual(err, "")
+
+    def test_control_c_is_quiet(self):
+        for c in self.COMMANDS:
+            p = subprocess.Popen(["bash", "-c", f"exec {c}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, cwd=ROOT, env=self.env)
+            time.sleep(0.5)
+            p.send_signal(signal.SIGINT)
+            out, err = p.communicate(timeout=10)
+            self.assertEqual((p.returncode in (130, -2), out, err), (True, b"", b""))
+
+    def test_help_has_an_example_and_the_exit_codes(self):
+        for c in self.COMMANDS:
+            code, out, _ = self.sh(f"{c} --help")
+            self.assertEqual((code, b" | " in out or b" < " in out, b"Exit:" in out), (0, True, True))
 
 
 class Rules(unittest.TestCase):
