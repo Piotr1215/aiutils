@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 pii = SourceFileLoader("pii", str(ROOT / "pii")).load_module()
 suniq = SourceFileLoader("suniq", str(ROOT / "suniq")).load_module()
 NAMES = {"Anna Schmidt": "person", "030 1234567": "phone_number", "a@example.com": "email", "4111": "phone_number",
-         "1234 5678 9012 3456": "payment_card", "regex": "email", "a at b dot de": "email"}
+         "1234 5678 9012 3456": "payment_card", "regex": "email", "[person]": "person", "person": "person", "[person], [phone]": "person", "a at b dot de": "email"}
 
 
 # classif each: two lines are the same when their last words are; "maybe" is unsure
@@ -122,6 +122,12 @@ class Tools(unittest.TestCase):
     def test_mask_changes_only_the_findings(self):
         code, out, _ = self.sh("./pii --mask", b"\xff Anna Schmidt\r\n\n030 1234567 end")
         self.assertEqual((code, out), (0, b"\xff [person]\r\n\n[phone] end"))
+
+    def test_masked_text_is_clean(self):
+        for text in ("[person] wrote", "see [person], [phone]"):
+            self.assertEqual(self.sh("./pii", text)[:2], (1, b""), text)
+        self.assertEqual(self.sh("./pii --mask", "[person] Anna Schmidt")[1], b"[person] [person]")
+        self.assertEqual(self.sh("./pii", "[person] Anna Schmidt")[1], b"1:10\tperson\tAnna Schmidt\tmodel\n")
 
     def test_without_the_model_rules_still_print_and_exit_is_2(self):
         for env, text in (({"AIUTILS_SOCKET": "/nonexistent/s"}, ""), ({}, "BREAK ")):
@@ -229,10 +235,10 @@ class Rules(unittest.TestCase):
         self.assertEqual(self.kinds("1.2.3.4567 v1.2.3 999.1.1.1 2026-12-28T10:00:00 +5 +12"), [])
 
     def test_guesses_that_cannot_be(self):
-        for text, kind in (("94acd46598d9fa3a735cc295105761187f10ef38", "iban"), ("localhost:11434", "ip"),
+        for text, kind in (("94acd46598d9fa3a735cc295105761187f10ef38", "iban"), ("localhost:11434", "ip"), ("1.2.3.4567", "ip"),
                            ("2017", "birthday"), ("fc351b5958b41c8cc560a6aca06337ace2adc711", "iban")):
             self.assertIsNone(rules.judge(text, kind), text)
-        for text, kind in (("12. März 1984", "birthday"), ("fe80::1", "ip"), ("judge", "person")):
+        for text, kind in (("12. März 1984", "birthday"), ("fe80::1", "ip"), ("10.0.0.1:80", "ip"), ("judge", "person")):
             self.assertEqual(rules.judge(text, kind), "model", text)
 
     def test_phone_and_email(self):

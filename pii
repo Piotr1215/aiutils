@@ -15,6 +15,7 @@ still print and the exit is 2; --mask then stops instead of printing text that
 only half the check has seen."""
 import argparse
 import json
+import re
 import sys
 
 import model
@@ -24,6 +25,17 @@ import shell
 # kind: the label the model was trained on
 KINDS = {"person": "person", "email": "email", "phone": "phone_number", "address": "address",
          "birthday": "date_of_birth", "iban": "iban", "card": "payment_card", "ip": "ip_address"}
+
+
+# What --mask writes in place of a finding
+MASK = re.compile(rf"\[(?:{'|'.join(KINDS)})\]")
+
+
+def unmasked(text, guessed):
+    """The guesses that hold more than --mask's own [kind]: masked text is clean."""
+    marks = [m.span() for m in MASK.finditer(text)]
+    return [g for g in guessed
+            if any(text[i].isalnum() and not any(s <= i < e for s, e in marks) for i in range(g[0], g[1]))]
 
 
 def merge(text, exact, guessed):
@@ -79,7 +91,7 @@ def main():
                     if a.mask:
                         raise RuntimeError(f"the model is not available, so nothing was masked: {err}") from err
             exact = rules.find(text, kinds)
-            merged = merge(text, exact, guessed)
+            merged = merge(text, exact, unmasked(text, guessed))
             found = found or bool(merged)
             if a.mask:
                 sys.stdout.buffer.write(masked(text, merged).encode("utf-8", "surrogateescape"))

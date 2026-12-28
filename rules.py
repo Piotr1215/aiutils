@@ -25,7 +25,7 @@ def card_ok(text):
 
 def ip_ok(text):
     try:
-        ipaddress.IPv4Address(text)
+        ipaddress.ip_address(text)
     except ValueError:
         return False
     return True
@@ -56,7 +56,7 @@ def digits(text):
 # "anna at example dot com", stays possible.
 SHAPE = {"email": lambda t: re.search(r"@|\W(?:at|ät)\W", t), "iban": lambda t: re.match(r"[A-Za-z]{2}\d\d", t) and 15 <= len(t.replace(" ", "")) <= 34,
          "card": lambda t: digits(t) >= 12, "phone": lambda t: digits(t) >= 5,
-         "ip": lambda t: re.search(r"\d+\.\d+\.\d+\.\d+|:.*:", t),
+         "ip": lambda t: any(map(ip_ok, re.findall(r"[0-9a-fA-F:]*:[0-9a-fA-F:]+|[\d.]+", t))),
          "birthday": lambda t: digits(t) and not re.fullmatch(r"\d{4}", t)}
 CHECKED = {"iban": iban_ok, "card": card_ok}
 
