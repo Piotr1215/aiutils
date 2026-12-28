@@ -8,6 +8,8 @@ import textwrap
 import model
 
 HERE = pathlib.Path(__file__).resolve().parent / "cards"
+# what a reader wants to know of a judge; -j has the rest of what suniq-train stored
+CARRIED = {"question": "decides: {}", "sure": "joins two lines when at least {:.2f} sure", "learned_from": "learned from {}", "tested": "tested: {}", "test_lines": "test lines: {}"}
 STATE = {"other": "ANOTHER VERSION is installed: the figures below are not about it", "missing": "not installed"}
 
 
@@ -40,13 +42,19 @@ def text(card):
         out += ["", f"MODEL {m['name']} @ {m['version'][:12]}", item(m["role"]), item(f"{m['runner']}, {m['memory']}, {m['license']}")]
         if m.get("installed") in STATE:
             out.append(item(STATE[m["installed"]]))
+    if judge := card.get("judge"):
+        out += ["", f"JUDGE {judge['name']}", *(item(says.format(judge[k])) for k, says in CARRIED.items() if k in judge)]
+        out.append(item("the figures below are about the models above, not about this judge" if len(judge) > 1 else
+                        "carries no question, cutoff or test result: suniq uses its own, and how good it is is not known"))
     out += ["", "COMMAND adds", *map(item, card["harness"])]
     out += ["", "MEASURED", *(item(f"{m['what']}: {m['result']} ({m['on']})") for m in card["measured"])]
     out += ["", "WEAK", *map(item, card["weak"]), "", "NOT MEASURED", *map(item, card["unmeasured"])]
     return "\n".join(out)
 
 
-def show(tool, as_json):
+def show(tool, as_json, judge=None):
     card = load(tool)
+    if judge and tool == "suniq":   # ssort -m names an embedding model, which carries nothing
+        card["judge"] = {"name": judge, **model.package(judge)}
     print(json.dumps(card, ensure_ascii=False) if as_json else text(card))
     return 0

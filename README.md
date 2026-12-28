@@ -35,8 +35,10 @@ The small judge behind `--fast` is trained on pairs of lines with an answer each
 journalctl --since -14days | suniq-pairs -k 5 > pairs.tsv   # classif answers each pair: same, different or ?
 $EDITOR pairs.tsv                                           # the answers are the definition, so correct them
 suniq-train my-judge pairs.tsv                              # learns from them, and shows before and after
-journalctl -p err -n 500 | AIUTILS_JUDGE=my-judge suniq --fast -c
+journalctl -p err -n 500 | suniq -m my-judge -c
 ```
+
+The name is all you need. `suniq-train` stores the rest inside the Ollama model: the question, the cutoff that fits this judge, the embedding model that picks the pairs, and how it did on the test. `ollama cp` copies all of it, and `suniq -m my-judge --card` prints it.
 
 On a laptop with a 12 GB card, 11,000 pairs took about an hour to make and 15 minutes to learn. Nothing leaves the machine.
 
@@ -60,7 +62,7 @@ Few lines of a real log say the same in other words, so for two thirds of the tr
 
 The test comes from pairs kept out of the training. With `-k` those are whole programs, so the judge meets lines of programs it never saw. A second set, also kept out, helps to pick the cutoff. The numbers say how often the judge agrees with the answers in the file, so they are as good as those answers.
 
-A wrong join hides a problem and a missed one only repeats a line. So the usual cutoff, 0.91, stays unless the judge finds far too little with it. Then `suniq-train` prints another one, at which about 2% of the different check pairs join.
+A wrong join hides a problem and a missed one only repeats a line. So the usual cutoff, 0.91, stays unless the judge finds far too little with it. Then the judge gets another one, at which about 2% of the different check pairs join. `-t` overrides both.
 
 ### What makes a good judge
 

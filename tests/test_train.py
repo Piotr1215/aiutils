@@ -137,6 +137,14 @@ class Train(unittest.TestCase):
         self.assertLess(train.advice([(sure, True)] * 6 + [(0.5, True)] * 4 + no), sure)
         self.assertGreater(train.advice([(1, True)] * 9 + [(sure, False)] * 5 + no), sure)
 
+    def test_the_package_has_all_suniq_needs_and_how_the_judge_did(self):
+        got = train.package(0.62, (9, 10, 1, 40), 5000, whole=True)
+        self.assertLessEqual(set(train.suniq.PACKAGE), set(got))
+        self.assertEqual((got["sure"], got["question"]), (0.62, train.suniq.QUESTION))
+        self.assertEqual((got["tested"], got["learned_from"]), ("found 9 of 10 same pairs, joined 1 of 40 different ones", "5000 pairs"))
+        self.assertNotEqual(got["test_lines"], train.package(0.62, (9, 10, 1, 40), 5000, whole=False)["test_lines"])
+        self.assertEqual({type(v) for v in got.values()}, {str, float})
+
     def test_both_answers_count_the_same(self):
         rows = [("a", "b", True)] * 10 + [("a", "c", False)] * 40
         no, yes = train.shares(rows)

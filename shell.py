@@ -1,5 +1,6 @@
 """What every tool here shares with grep and sort: files or stdin in, results
 on stdout, notes on stderr, and an exit code a script can branch on."""
+import argparse
 import os
 import signal
 import sys
@@ -21,7 +22,11 @@ def options():
 def card(tool):
     """--card works alone, like --help, so it is read before the other arguments."""
     import cards
-    return cards.show(tool, bool({"-j", "--json"} & set(options())))
+    ap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    ap.add_argument("-j", "--json", action="store_true")
+    ap.add_argument("-m", "--model")
+    a, _ = ap.parse_known_args(options())
+    return cards.show(tool, a.json, a.model)
 
 
 def run(tool, main):

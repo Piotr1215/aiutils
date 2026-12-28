@@ -48,6 +48,9 @@ print(json.dumps({"items": [{"name": x, "score": p(x)} for x in items]}))
 
 
 CARDS = {p.stem: json.loads(p.read_text()) for p in (ROOT / "cards").glob("*.json")}
+# what a judge carries, as suniq-train stores it
+CARRIES = {"mild": {"question": "one ticket?", "sure": 0.4, "tested": "found 9 of 10 same pairs"}, "strict": {"close": 1.01}}
+ASKED = []  # what the fake Ollama was asked to judge
 SWAP = {}   # what the fake Ollama has that the cards do not expect
 
 
@@ -66,7 +69,10 @@ class Span(socketserver.StreamRequestHandler):
 class Embed(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         ask = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path == "/api/generate":
+        if self.path == "/api/show":
+            got = {"model_info": {"general.architecture": "qwen3", **{f"aiutils.{k}": v for k, v in CARRIES.get(ask["model"], {}).items()}}}
+        elif self.path == "/api/generate":
+            ASKED.append(ask)
             a, b = ask["prompt"].split("user\n")[1].split("<|im_end|>")[0].split("\n")
             both = {x.split()[-1] for x in (a, b)}
             p = 0.99 if both == {"twin"} else 0.01 if "alien" in both else 0.5
@@ -248,6 +254,27 @@ class Tools(Runners):
             self.assertEqual(self.sh("./suniq --fast", text), (0, want, ""), text)
         self.assertEqual(self.sh("./suniq --fast -t 0.4", "a full\nis full\n")[1], b"a full\n")
 
+    def test_suniq_m_uses_the_question_and_the_cutoff_the_judge_carries(self):
+        text = "a full\nis full\n"
+        ASKED.clear()
+        self.assertEqual(self.sh("./suniq -m mild", text), (0, b"a full\n", ""))
+        self.assertEqual({x["model"] for x in ASKED}, {"mild"})
+        self.assertIn("system\none ticket?<", ASKED[0]["prompt"])
+        self.assertEqual(self.sh("./suniq -m mild -t 0.6", text)[1], text.encode())
+        self.assertEqual(self.sh("./suniq -m strict -t 0.4", text)[1], text.encode())
+
+    def test_suniq_m_with_a_judge_that_carries_nothing_is_fast_with_that_judge(self):
+        for text in ("a twin\nmy twin\n", "a full\nis full\n"):
+            self.assertEqual(self.sh("./suniq -m plain", text), self.sh("./suniq --fast", text, AIUTILS_JUDGE="plain"))
+        ASKED.clear()
+        self.sh("./suniq -m plain", "a twin\nmy twin\n")
+        self.assertIn(suniq.QUESTION, ASKED[0]["prompt"])
+
+    def test_suniq_m_without_that_model_exits_2(self):
+        code, out, err = self.sh("./suniq -m missing", "a twin\nmy twin\n")
+        self.assertEqual((code, out), (2, b"a twin\nmy twin\n"))
+        self.assertIn("rules only", err)
+
     def test_suniq_fast_without_its_model_exits_2(self):
         code, out, err = self.sh("./suniq --fast", "a twin\nmy twin\n", AIUTILS_JUDGE="missing")
         self.assertEqual((code, out), (2, b"a twin\nmy twin\n"))
@@ -308,6 +335,16 @@ class Cards(Runners):
         self.assertEqual(json.loads(self.sh("./ssort --card -j")[1])["models"][0]["installed"], "other")
         code, out, _ = self.sh("./ssort --card -j", OLLAMA_HOST="127.0.0.1:9")
         self.assertEqual((code, json.loads(out)["models"][0]["installed"]), (0, "unknown"))
+
+    def test_the_card_of_a_judge_says_what_it_carries(self):
+        out = self.sh("./suniq -m mild --card")[1]
+        for want in (b"JUDGE mild", b"decides: one ticket?", b"at least 0.40 sure", b"tested: found 9 of 10 same pairs", b"not about this judge"):
+            self.assertIn(want, out)
+        self.assertEqual(json.loads(self.sh("./suniq --card -j -m mild")[1])["judge"], {"name": "mild", **CARRIES["mild"]})
+        self.assertIn(b"how good it is is not known", self.sh("./suniq --card -m plain")[1])
+        self.assertEqual(self.sh("./suniq --card -m missing")[0], 2)
+        for command in ("./suniq --card", "./ssort --card -m plain"):
+            self.assertNotIn(b"JUDGE", self.sh(command)[1])
 
     def test_the_card_counts_what_the_rules_find(self):
         found = len(self.sh("./pii --rules examples/mail.txt")[1].splitlines())

@@ -64,6 +64,15 @@ class ToGguf(unittest.TestCase):
         keys = KEYS[0] + KEYS[2] + text("general.file_type") + struct.pack("<II", 4, 1) + KEYS[4]
         self.assertEqual(raw[:24 + len(keys)], b"GGUF" + struct.pack("<IQQ", 3, 3, 4) + keys)
 
+    def test_the_package_is_added_to_the_metadata(self):
+        save_file(self.weights, self.dir / "model.safetensors")
+        to_gguf.to_gguf(self.like, self.dir, self.out, {"question": "gleich? é", "sure": 0.5})
+        raw = self.out.read_bytes()
+        added = text("aiutils.question") + struct.pack("<I", 8) + struct.pack("<Q", 10) + "gleich? é".encode() + text("aiutils.sure") + struct.pack("<If", 6, 0.5)
+        keys = KEYS[0] + KEYS[2] + text("general.file_type") + struct.pack("<II", 4, 1) + KEYS[4] + added
+        self.assertEqual(raw[:24 + len(keys)], b"GGUF" + struct.pack("<IQQ", 3, 3, 6) + keys)
+        self.assertEqual(struct.unpack_from("<6e", tensors(raw, 24 + len(keys))["token_embd.weight"][2]), (0, 1, 2, 3, 4, 5))
+
     def test_each_weight_arrives_under_its_new_name(self):
         raw = self.write()
         got = tensors(raw, 24 + sum(map(len, KEYS)) - len(KEYS[1]))

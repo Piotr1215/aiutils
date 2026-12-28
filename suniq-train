@@ -7,12 +7,13 @@
 
     journalctl --since -14days | suniq-pairs -k 5 > pairs.tsv     # read and correct it
     suniq-train my-judge pairs.tsv
-    journalctl -p err -n 500 | AIUTILS_JUDGE=my-judge suniq --fast
+    journalctl -p err -n 500 | suniq -m my-judge
 
 Trains a LoRA add-on for Qwen3 0.6B on the pairs of suniq-pairs, as long as it
 gets better on the check pairs, merges it into the model and gives that to
-Ollama as NAME. Prints how the model did on the test pairs before and after,
-at the certainty suniq --fast asks for, and the one that fits this judge.
+Ollama as NAME. The question, the cutoff that fits this judge and its test
+result are stored in it, so suniq -m NAME needs nothing else, and ollama cp
+copies all of it. Prints how the model did on the test pairs before and after.
 
 Needs an NVIDIA card with 4 GB free, and Qwen3 0.6B twice: from Hugging Face,
 which it downloads, and from Ollama (ollama pull qwen3:0.6b). The new model has
@@ -94,6 +95,14 @@ def counts(scored, sure):
     """(same pairs found, all of them, different pairs joined, all of them)"""
     yes, no = [p for p, same in scored if same], [p for p, same in scored if not same]
     return sum(p >= sure for p in yes), len(yes), sum(p >= sure for p in no), len(no)
+
+
+def package(sure, tested, learned, whole):
+    """What the judge carries: how suniq must ask it, and how it did."""
+    found, yes, wrong, no = tested
+    return {**suniq.PACKAGE, "sure": sure, "tested": f"found {found} of {yes} same pairs, joined {wrong} of {no} different ones",
+            "test_lines": "from sources it did not learn from" if whole else "from the sources it learned from, so expect less on new ones",
+            "learned_from": f"{learned} pairs"}
 
 
 def batches(rows, rng):
@@ -191,13 +200,13 @@ class Judge:
             for k, p in self.weights().items():
                 p.copy_(best[1][k])
 
-    def give_to_ollama(self, name, like):
+    def give_to_ollama(self, name, like, package):
         from to_gguf import to_gguf
         cache = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "aiutils"
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as d:
             self.net.merge_and_unload().save_pretrained(d, max_shard_size="4GB")
-            to_gguf(like, d, f"{d}/judge.gguf")
+            to_gguf(like, d, f"{d}/judge.gguf", package)
             pathlib.Path(d, "Modelfile").write_text("FROM ./judge.gguf\nPARAMETER num_ctx 1024\nPARAMETER temperature 0\n")
             r = subprocess.run(["ollama", "create", name, "-f", f"{d}/Modelfile"], capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
             if r.returncode:
@@ -219,7 +228,7 @@ def main():
     before = judge.score(sets["test"])
     judge.train(sets["train"], sets["check"], a.passes)
     after, fits = judge.score(sets["test"]), advice(judge.score(sets["check"]))
-    judge.give_to_ollama(a.name, like)
+    judge.give_to_ollama(a.name, like, package(fits, counts(after, fits), len(sets["train"]), whole))
     seen = sets["test"][:20]
     off = sum(abs(model.yes(a.name, suniq.QUESTION, suniq.both(x, y)) - p) for (x, y, _), (p, _) in zip(seen, after)) / len(seen)
     if off > 0.05:
@@ -233,7 +242,7 @@ def main():
         print("It finds too few of the same pairs to be of use. It needs more pairs that say same.")
     if not whole:
         print("The test lines come from the same sources as the training, so expect less on new ones.")
-    print(f"AIUTILS_JUDGE={a.name} suniq --fast" + (f" -t {fits:.2f}" if fits != suniq.SURE else ""))
+    print(f"suniq -m {a.name}")
     return 0
 
 
