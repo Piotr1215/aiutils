@@ -75,7 +75,7 @@ All judges below were tested on the same pairs, from programs none of them was t
 
 - Bring many examples from many programs. `suniq-train` gives both answers equal weight, but it cannot make up for text that is missing.
 - Train on lines as `suniq` will read them. The third judge learned from lines with a date and a program in front, the test lines have none. With a date in front it finds 110 and joins 28, `same-v1` 103 and 17.
-- Look for a word or a form that gives the answer away. In an early version the reworded lines had no date, and pairs with such a line said `same` four times as often as the others. The judge learned to look for the missing date, and found 3 of 55 same pairs among real lines, even at a cutoff of 0.5. A customer name can do the same.
+- Look for a word or a form that gives the answer away. In an early version the reworded lines had no date, and pairs with such a line said `same` four times as often as the others. A missing date hinted at the answer, and it has nothing to do with the problem. Now a reworded line gets the date and program of a real one. A customer name can do the same.
 
 `pairs.tsv` holds your lines, and the model has learned from them. Git ignores `*.tsv` here. Share neither unless you would share the lines.
 
