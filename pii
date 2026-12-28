@@ -73,6 +73,7 @@ def main():
     ap.add_argument("--mask", action="store_true", help="print the text with each finding replaced by its [kind]")
     ap.add_argument("--diff", action="store_true", help="only findings that one side missed")
     ap.add_argument("--rules", action="store_true", help="exact rules alone, no model")
+    ap.add_argument("--card", action="store_true", help="print what the model and this command can do, as measured; with -j as JSON")
     a = ap.parse_args()
     kinds = [k for k in a.kinds.split(",") if k]
     if unknown := set(kinds) - set(KINDS):

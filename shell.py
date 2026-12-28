@@ -12,12 +12,24 @@ def note(tool, message):
     print(f"{tool}: {message}", file=sys.stderr)
 
 
+def options():
+    """The arguments before --, after which everything is text."""
+    args = sys.argv[1:]
+    return args[:args.index("--")] if "--" in args else args
+
+
+def card(tool):
+    """--card works alone, like --help, so it is read before the other arguments."""
+    import cards
+    return cards.show(tool, bool({"-j", "--json"} & set(options())))
+
+
 def run(tool, main):
     """Exit with main's code. A closed pipe (| head) ends the tool quietly, as
     it ends grep; any other failure is one line on stderr and exit 2."""
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     try:
-        code = main()
+        code = card(tool) if "--card" in options() else main()
         sys.stdout.flush()
     except KeyboardInterrupt:
         code = 130

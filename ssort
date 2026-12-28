@@ -19,6 +19,7 @@ def main():
     ap.add_argument("-r", "--reverse", action="store_true", help="furthest first")
     ap.add_argument("-s", "--score", action="store_true", help="print the closeness and a tab before each line")
     ap.add_argument("-m", "--model", default="embeddinggemma", help="an Ollama embedding model (default: %(default)s)")
+    ap.add_argument("--card", action="store_true", help="print what the model and this command can do, as measured; with -j as JSON")
     a = ap.parse_args()
     lines = [x for _, fd in shell.inputs(a.files) for x in "".join(shell.blocks(fd)).removesuffix("\n").split("\n")]
     if lines in ([], [""]):

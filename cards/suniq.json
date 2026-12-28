@@ -1,0 +1,29 @@
+{
+  "tool": "suniq",
+  "does": "groups lines that report the same thing in other words",
+  "in": "lines from files or stdin; reads all of them before it prints",
+  "out": "the first line of each group, unchanged; -c, -d, -u and --group as in uniq",
+  "exit": {"0": "grouped", "2": "error, or pairs left without an answer"},
+  "models": [
+    {"role": "proposes pairs that are close in meaning", "name": "embeddinggemma:latest", "version": "82f094e4c0e19bc4208c692996d4f1ecf14e82a8dee579ee1d2ca1175260058e", "runner": "ollama", "memory": "0.7 GB GPU or RAM", "license": "Gemma terms of use"},
+    {"role": "judges each pair, through classif and its default model", "name": "winnow:12b-q4_K_M", "version": "7720cf83f0785d599c6973108d191e4939e13c644a96d834e00a245ef7138c2f", "runner": "ollama", "memory": "8 GB GPU", "license": "Apache-2.0"},
+    {"role": "judges each pair with --fast", "name": "same-v1:0.6b", "version": "f65a086704a68c52c74716242f35d045abc465053de7ef06049d63b0b31bcffe", "runner": "ollama", "memory": "1.3 GB GPU", "license": "weights not published; base Qwen3-0.6B is Apache-2.0"}
+  ],
+  "harness": [
+    "rules join lines that differ only in times, ids and numbers; exit and status codes count as different",
+    "only pairs of closeness 0.75 or more are judged, at most 3 per line",
+    "joins at 0.7 sure, with --fast at 0.91",
+    "a pair left without an answer is asked again, then reported with exit 2"
+  ],
+  "measured": [
+    {"what": "groups", "result": "210 lines: 32 by rules, 25 with the judge, 29 with --fast", "on": "3 days of errors on one laptop"},
+    {"what": "groups and time", "result": "9,628 lines: 845 by rules, 668 with the judge in 5:05, 767 with --fast in 3:48", "on": "3 days of all logs on one laptop"},
+    {"what": "--fast against classif, at 0.5 sure", "result": "finds 174 of 197 same pairs, joins 36 of 634 different ones", "on": "831 pairs from programs not seen in training"}
+  ],
+  "weak": [
+    "joins 'failed to start' errors of different apps",
+    "--fast keeps 'no space left on device' and 'disk full' apart",
+    "classif's answers between 0.1 and 0.8 are shaky, and it joins from 0.7"
+  ],
+  "unmeasured": ["how often classif itself is right on such pairs; only 56 were read by hand"]
+}

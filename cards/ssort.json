@@ -1,0 +1,24 @@
+{
+  "tool": "ssort",
+  "does": "sorts lines by how close they are to a meaning",
+  "in": "lines from files or stdin; reads all of them before it prints",
+  "out": "the same lines, closest first; -s puts the closeness before each",
+  "exit": {"0": "sorted", "2": "error"},
+  "models": [
+    {"role": "turns each line and the meaning into a vector", "name": "embeddinggemma:latest", "version": "82f094e4c0e19bc4208c692996d4f1ecf14e82a8dee579ee1d2ca1175260058e", "runner": "ollama", "memory": "0.7 GB GPU or RAM", "license": "Gemma terms of use"}
+  ],
+  "harness": [
+    "the prompt form the model was trained with, for the meaning and for the lines",
+    "blank lines go last",
+    "every input line comes out once, unchanged"
+  ],
+  "measured": [
+    {"what": "time", "result": "210 lines in 1.5 s and 2,000 in 16 s on the GPU; 210 in 5.2 s on the CPU, where Ollama puts the model when the GPU is full", "on": "error lines from a system log"}
+  ],
+  "weak": [
+    "topic beats detail: 'slack didn't work' ranks lines about Slack first, working or not",
+    "always ranks something first, even when nothing fits",
+    "the closeness compares lines within one run only, so it is no threshold"
+  ],
+  "unmeasured": ["how often the best line comes first"]
+}

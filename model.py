@@ -81,14 +81,14 @@ def ask(text, labels, threshold):
     return [tuple(x) for x in answer["spans"]]
 
 
-def ollama(path, body):
-    """The parsed answer of one Ollama call."""
+def ollama(path, body=None, timeout=120):
+    """The parsed answer of one Ollama call: a POST of body, or a GET without one."""
     host = os.environ.get("OLLAMA_HOST") or "127.0.0.1:11434"
     url = host if "://" in host else f"http://{host}"
-    req = urllib.request.Request(f"{url}{path}", json.dumps({**body, "keep_alive": "60s"}).encode(),
-                                 {"Content-Type": "application/json"})
+    data = None if body is None else json.dumps({**body, "keep_alive": "60s"}).encode()
+    req = urllib.request.Request(f"{url}{path}", data, {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Ollama: {e.read().decode(errors='replace').strip()}") from e

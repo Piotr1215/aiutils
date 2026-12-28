@@ -27,6 +27,10 @@ Neither side is enough. In `examples/mail.txt` the rules find 4 of 10 items, the
 
 `pii` misses things. Read the text yourself before you publish it.
 
+## Cards
+
+`pii --card` prints what the model and the command around it can do together: versions, licenses, what the command adds, what was measured, what is weak and what nobody measured. `--card -j` prints the same as JSON, for a program that picks a tool. The figures belong to the named model versions. When Ollama has another version, the card says so, and a test fails when a tool's model changes and its card does not.
+
 ## Contract
 
 - Input is files or stdin, `-` is stdin. `tail -f log | pii` works.

@@ -47,6 +47,10 @@ print(json.dumps({"items": [{"name": x, "score": p(x)} for x in items]}))
 """
 
 
+CARDS = {p.stem: json.loads(p.read_text()) for p in (ROOT / "cards").glob("*.json")}
+SWAP = {}   # what the fake Ollama has that the cards do not expect
+
+
 class Span(socketserver.StreamRequestHandler):
     def handle(self):
         ask = json.loads(self.rfile.readline())
@@ -72,6 +76,15 @@ class Embed(http.server.BaseHTTPRequestHandler):
             got = {"embeddings": [[t.count("hot"), 1] for t in ask["input"]]}
         body = json.dumps(got).encode()
         self.send_response(404 if ask["model"] == "missing" else 200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        tags = {m["name"]: m["version"] for c in CARDS.values() for m in c["models"] if m["runner"] == "ollama"}
+        body = json.dumps({"models": [{"name": n, "digest": v} for n, v in tags.items() if n != SWAP.get("gone")]
+                           + [{"name": n, "digest": "0" * 64} for n in SWAP.get("new", [])]}).encode()
+        self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -258,6 +271,48 @@ class Tools(Runners):
         for a, b in (("exit code 0", "exit code 1"), ('GET /" 200 5', 'GET /" 500 5'), ("error -2", "error -13"),
                      ("deadbeef", "facade")):
             self.assertNotEqual(same(a), same(b))
+
+
+class Cards(Runners):
+    def tearDown(self):
+        SWAP.clear()
+
+    def test_each_tool_has_a_card_as_text_and_as_json(self):
+        self.assertEqual(set(CARDS), {"pii", "ssort", "suniq"})
+        for tool, card in CARDS.items():
+            code, out, err = self.sh(f"./{tool} --card")
+            self.assertEqual((code, err), (0, ""), tool)
+            self.assertTrue(out.decode().startswith(f"{tool}: {card['does']}"))
+            for want in (b"WEAK", b"NOT MEASURED", card["models"][0]["version"][:12].encode()):
+                self.assertIn(want, out)
+            self.assertEqual(json.loads(self.sh(f"./{tool} --card -j")[1])["measured"], card["measured"])
+
+    def test_the_card_names_the_versions_the_tools_run(self):
+        """A new model needs new figures: measure again, then change both."""
+        code = {t: (ROOT / t).read_text() for t in ("aiutilsd", "ssort", "suniq")}
+        (pii,), (ssort,), (close, _, fast) = (CARDS[t]["models"] for t in ("pii", "ssort", "suniq"))
+        self.assertIn(f'MODEL = "{pii["name"]}"', code["aiutilsd"])
+        self.assertIn(f'REVISION = "{pii["version"]}"', code["aiutilsd"])
+        self.assertIn(f'default="{ssort["name"].removesuffix(":latest")}"', code["ssort"])
+        self.assertEqual((close["name"], close["version"]), (ssort["name"], ssort["version"]))
+        self.assertIn(f'"{fast["name"]}"', code["suniq"])
+
+    def test_the_card_says_when_another_model_is_installed(self):
+        self.assertNotIn(b"ANOTHER", self.sh("./ssort --card")[1])
+        SWAP["gone"] = "embeddinggemma:latest"
+        self.assertIn(b"not installed", self.sh("./ssort --card")[1])
+        SWAP["new"] = ["embeddinggemma:latest"]
+        self.assertIn(b"ANOTHER VERSION", self.sh("./ssort --card")[1])
+        self.assertEqual(json.loads(self.sh("./ssort --card -j")[1])["models"][0]["installed"], "other")
+        code, out, _ = self.sh("./ssort --card -j", OLLAMA_HOST="127.0.0.1:9")
+        self.assertEqual((code, json.loads(out)["models"][0]["installed"]), (0, "unknown"))
+
+    def test_the_card_counts_what_the_rules_find(self):
+        found = len(self.sh("./pii --rules examples/mail.txt")[1].splitlines())
+        self.assertTrue(CARDS["pii"]["measured"][0]["result"].startswith(f"{found} of "))
+
+    def test_after_two_dashes_card_is_text(self):
+        self.assertEqual(self.sh("./ssort -- --card", "a\n"), (0, b"a\n", ""))
 
 
 class Shell(Runners):
