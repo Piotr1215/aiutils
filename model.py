@@ -1,0 +1,98 @@
+"""The runners behind the tools: Ollama for what it can run, aiutilsd for what it
+cannot, started when it is not running. The tools stay plain Python that starts
+at once, and a runner can change without touching them."""
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+WINDOW, OVERLAP = 800, 150   # characters; the model is fastest at this size and slows sharply past 2000
+START = 90   # seconds aiutilsd may take to load the model
+
+
+def socket_path():
+    if p := os.environ.get("AIUTILS_SOCKET"):
+        return pathlib.Path(p)
+    return pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "aiutils" / "aiutilsd.sock"
+
+
+def connect():
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(120)
+    try:
+        s.connect(str(socket_path()))
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
+def started():
+    """A connection to aiutilsd, started first if need be."""
+    try:
+        return connect()
+    except (FileNotFoundError, ConnectionRefusedError):
+        if os.environ.get("AIUTILS_NO_START"):
+            raise RuntimeError("aiutilsd is not running") from None
+    log = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "aiutils" / "aiutilsd.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("w") as out:
+        child = subprocess.Popen([HERE / "aiutilsd", str(socket_path())], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    end = time.monotonic() + START
+    while time.monotonic() < end:
+        time.sleep(0.1)
+        try:
+            return connect()
+        except (FileNotFoundError, ConnectionRefusedError):
+            if child.poll():   # 0 means another one is starting
+                break
+    raise RuntimeError(f"aiutilsd did not start, see {log}")
+
+
+def spans(text, labels, threshold):
+    """[(start, end, label, score)] the model finds in text, in text order. A
+    long text goes in windows that overlap, so a name on a border is whole in
+    the first of the two and its rest is left out of the second."""
+    out = []
+    for at in range(0, max(len(text) - OVERLAP, 1), WINDOW):
+        kept = max((e for _, e, *_ in out), default=0)
+        for s, e, label, p in ask(text[at:at + WINDOW + OVERLAP], labels, threshold):
+            if at + s >= kept and (s < WINDOW or at + WINDOW + OVERLAP >= len(text)):
+                out.append((at + s, at + e, label, p))
+    return out
+
+
+def ask(text, labels, threshold):
+    with started() as s, s.makefile("rw", encoding="utf-8") as f:
+        f.write(json.dumps({"text": text.encode("utf-8", "replace").decode(), "labels": labels, "threshold": threshold}) + "\n")
+        f.flush()
+        answer = f.readline()
+    if not answer:
+        raise RuntimeError("aiutilsd closed the connection without an answer")
+    answer = json.loads(answer)
+    if "error" in answer:
+        raise RuntimeError(answer["error"])
+    return [tuple(x) for x in answer["spans"]]
+
+
+def embeddings(texts, name):
+    """One vector of length 1 per text, from Ollama."""
+    host = os.environ.get("OLLAMA_HOST") or "127.0.0.1:11434"
+    url = host if "://" in host else f"http://{host}"
+    out = []
+    for i in range(0, len(texts), 128):
+        body = json.dumps({"model": name, "input": texts[i:i + 128], "keep_alive": "60s"}).encode()
+        req = urllib.request.Request(f"{url}/api/embed", body, {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                out += json.load(r)["embeddings"]
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"Ollama: {e.read().decode(errors='replace').strip()}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"Ollama does not answer at {url}: {e.reason}") from e
+    return out

@@ -1,0 +1,74 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = "==3.12.*"
+# dependencies = ["gliner2[local]==2.2.2", "torch==2.7.0", "transformers>=5,<6"]
+# ///
+"""aiutilsd: runs the models Ollama cannot, the ones that point at places in a
+text. Answers on a socket only this user can open, on the CPU, and exits after
+an idle minute, which gives its memory back (AIUTILS_IDLE sets the seconds).
+It writes no input to its log."""
+import fcntl
+import json
+import os
+import pathlib
+import socket
+import sys
+
+os.environ.update(HF_HUB_OFFLINE="1", CUDA_VISIBLE_DEVICES="", TOKENIZERS_PARALLELISM="false")
+MODEL = "fastino/gliner2-privacy-filter-PII-multi"
+REVISION = "bb79244e189b0b5ae62b0abe00922b5931800864"
+IDLE = float(os.environ.get("AIUTILS_IDLE", 60))
+
+
+def load():
+    import torch
+    from gliner2 import GLiNER2
+    from huggingface_hub import snapshot_download
+    torch.set_num_threads(8)
+    path = snapshot_download(MODEL, revision=REVISION, allow_patterns=["*.json", "*.safetensors", "*/config.json"])
+    found = GLiNER2.from_pretrained(path)
+    found.eval()
+    return found
+
+
+def spans(gliner, ask):
+    got = gliner.extract_entities(ask["text"], ask["labels"], threshold=ask["threshold"],
+                                  include_confidence=True, include_spans=True)["entities"]
+    return sorted([x["start"], x["end"], label, round(x["confidence"], 3)] for label, xs in got.items() for x in xs)
+
+
+def main():
+    path = pathlib.Path(sys.argv[1])
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = open(path.with_suffix(".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return   # another one is already loading or running
+    gliner = load()
+    path.unlink(missing_ok=True)
+    os.umask(0o177)
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        server.listen(64)
+        server.settimeout(IDLE)
+        while True:
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                break
+            with conn:
+                conn.settimeout(30)
+                try:
+                    with conn.makefile("rw", encoding="utf-8") as f:
+                        try:
+                            answer = {"spans": spans(gliner, json.loads(f.readline()))}
+                        except Exception as e:   # one bad request must not end the server
+                            answer = {"error": f"{type(e).__name__} in the model"}
+                        f.write(json.dumps(answer) + "\n")
+                except OSError:
+                    pass   # the client left
+    path.unlink(missing_ok=True)
+
+
+main()

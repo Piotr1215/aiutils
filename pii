@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""pii: find personal data in text, with exact rules and a small local model.
+
+    git diff | pii                    12:8  person  Anna Schmidt  model
+    pii --mask < mail.txt             Hello [person], call me on [phone]
+    pii --diff notes/*.md             what only one of the two sides caught
+    pii -q draft.md && echo "do not post this"
+
+All text goes to both sides. The last column says who caught it: rule, model or
+both; disputed is a card or IBAN the model saw and the checksum denies. --mask
+covers those too. Nothing leaves this machine.
+
+Exit: 0 found, 1 nothing found, 2 error. Without the model, the rules' findings
+still print and the exit is 2; --mask then stops instead of printing text that
+only half the check has seen."""
+import argparse
+import json
+import sys
+
+import model
+import rules
+import shell
+
+# kind: the label the model was trained on
+KINDS = {"person": "person", "email": "email", "phone": "phone_number", "address": "address",
+         "birthday": "date_of_birth", "iban": "iban", "card": "payment_card", "ip": "ip_address"}
+
+
+def merge(text, exact, guessed):
+    """One list of (start, end, kind, by, score). Same kind and overlapping is
+    one finding by both, with the rule's edges, which are exact. A guess that
+    lies inside a rule's match is the same text under a wrong name: dropped."""
+    out, used = [], set()
+    for s, e, kind in exact:
+        same = [i for i, g in enumerate(guessed) if g[2] == kind and g[0] < e and s < g[1]]
+        inside = [i for i, g in enumerate(guessed) if s <= g[0] and g[1] <= e]
+        used.update(same, inside)
+        out.append((s, e, kind, "both" if same else "rule", max((guessed[i][3] for i in same), default=None)))
+    out += [(s, e, k, by, p) for i, (s, e, k, p) in enumerate(guessed)
+            if i not in used and (by := rules.judge(text[s:e], k))]
+    return sorted(out, key=lambda f: f[:2])
+
+
+def masked(text, spans):
+    """text with each span replaced by [kind]; overlapping spans become one."""
+    out, at = [], 0
+    for s, e, kind, *_ in spans:
+        if s >= at:
+            out += [text[at:s], f"[{kind}]"]
+        at = max(at, e)
+    return "".join(out) + text[at:]
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pii", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("files", nargs="*", metavar="FILE")
+    ap.add_argument("-k", "--kinds", default=",".join(KINDS), help="only these, comma separated (default: %(default)s)")
+    ap.add_argument("-t", "--min-p", type=float, default=0.5, metavar="P", help="keep model findings at least this sure (default: %(default)s)")
+    ap.add_argument("-j", "--json", action="store_true", help="one JSON object per finding")
+    ap.add_argument("-q", "--quiet", action="store_true", help="print nothing, only exit")
+    ap.add_argument("--mask", action="store_true", help="print the text with each finding replaced by its [kind]")
+    ap.add_argument("--diff", action="store_true", help="only findings that one side missed")
+    ap.add_argument("--rules", action="store_true", help="exact rules alone, no model")
+    a = ap.parse_args()
+    kinds = [k for k in a.kinds.split(",") if k]
+    if unknown := set(kinds) - set(KINDS):
+        ap.error(f"unknown kind: {', '.join(sorted(unknown))}")
+    labels = {KINDS[k]: k for k in kinds}
+    broken, found = None, False
+    for name, fd in shell.inputs(a.files):
+        line = 1
+        for text in shell.blocks(fd):
+            guessed = []
+            if not a.rules and not broken:
+                try:
+                    guessed = [(s, e, labels[label], p) for s, e, label, p in model.spans(text, list(labels), a.min_p)]
+                except (OSError, RuntimeError) as err:
+                    broken = err
+                    if a.mask:
+                        raise RuntimeError(f"the model is not available, so nothing was masked: {err}") from err
+            exact = rules.find(text, kinds)
+            merged = merge(text, exact, guessed)
+            found = found or bool(merged)
+            if a.mask:
+                sys.stdout.buffer.write(masked(text, merged).encode("utf-8", "surrogateescape"))
+            elif not a.quiet:
+                for s, e, kind, by, p in merged:
+                    if a.diff and by == "both":
+                        continue
+                    row = line + text.count("\n", 0, s)
+                    col = s - (text.rfind("\n", 0, s) + 1) + 1
+                    what = text[s:e].encode("utf-8", "replace").decode()
+                    if a.json:
+                        print(json.dumps({"file": name, "line": row, "col": col, "kind": kind, "text": what,
+                                          "by": by, "p": p}, ensure_ascii=False))
+                    else:
+                        where = f"{name}:{row}:{col}" if len(a.files) > 1 else f"{row}:{col}"
+                        print(where, kind, " ".join(what.split()), by, sep="\t")
+            sys.stdout.flush()
+            line += text.count("\n")
+    if broken:
+        shell.note("pii", f"rules only, the model is not available: {broken}")
+        return shell.ERROR
+    return shell.FOUND if found else shell.NONE
+
+
+if __name__ == "__main__":
+    shell.run("pii", main)
