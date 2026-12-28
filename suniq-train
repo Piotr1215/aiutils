@@ -5,9 +5,9 @@
 # ///
 """suniq-train: teach suniq's small judge what counts as the same.
 
-    journalctl --since -2days | suniq-pairs -k 5 > pairs.tsv     # read and correct it
+    journalctl --since -14days | suniq-pairs -k 5 > pairs.tsv     # read and correct it
     suniq-train my-judge pairs.tsv
-    journalctl -p err -n 500 | AIUTILS_JUDGE=my-judge suniq --fast -t 0.44     # the -t it printed
+    journalctl -p err -n 500 | AIUTILS_JUDGE=my-judge suniq --fast
 
 Trains a LoRA add-on for Qwen3 0.6B on the pairs of suniq-pairs, as long as it
 gets better on the check pairs, merges it into the model and gives that to
@@ -74,6 +74,20 @@ def cutoff(scored, wrong=WRONG):
     """The lowest certainty, in steps of 0.01, that joins at most this share of the different pairs."""
     no = [p for p, same in scored if not same]
     return next((c / 100 for c in range(5, 100) if sum(p >= c / 100 for p in no) <= wrong * len(no)), 0.99)
+
+
+def advice(scored):
+    """The cutoff to use: suniq's own while that finds at least two thirds as much as the lower one that fits
+    this judge. A missed join only repeats a line, a wrong one hides a problem, so the lower one is for a judge that needs it."""
+    fits = cutoff(scored)
+    return suniq.SURE if fits <= suniq.SURE and counts(scored, suniq.SURE)[0] >= 2 / 3 * counts(scored, fits)[0] else fits
+
+
+def shares(pairs):
+    """[weight of no, weight of yes], so both answers count the same however many pairs say each.
+    Without it a judge that saw few same pairs is seldom sure of one."""
+    yes = sum(same for *_, same in pairs)
+    return [len(pairs) / 2 / (len(pairs) - yes), len(pairs) / 2 / yes]
 
 
 def counts(scored, sure):
@@ -154,12 +168,14 @@ class Judge:
         turn = torch.optim.AdamW(self.weights().values(), lr=RATE, fused=True)
         warm = max(1, steps // 20)
         pace = torch.optim.lr_scheduler.LambdaLR(turn, lambda n: min(1, (n + 1) / warm) * (1 + math.cos(math.pi * n / steps)) / 2)
+        weight = torch.ones(self.net.config.vocab_size, device="cuda")
+        weight[self.answers] = torch.tensor(shares(pairs), device="cuda")
         best = None
         for n in range(1, passes + 1):
             self.net.train()
             for part in batches(rows, rng):
                 want = torch.tensor([self.answers[same] for *_, same in part], device="cuda")
-                torch.nn.functional.cross_entropy(self.logits(part), want).backward()
+                torch.nn.functional.cross_entropy(self.logits(part), want, weight=weight).backward()
                 torch.nn.utils.clip_grad_norm_(self.weights().values(), 1.0)
                 turn.step()
                 pace.step()
@@ -192,7 +208,7 @@ def main():
     ap = argparse.ArgumentParser(prog="suniq-train", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("name", metavar="NAME", help="what Ollama will call the new judge")
     ap.add_argument("pairs", metavar="PAIRS", help="the file from suniq-pairs, with the answers as you want them")
-    ap.add_argument("-p", "--passes", type=int, default=2, metavar="N", help="at most this many passes over the pairs (default: 2)")
+    ap.add_argument("-p", "--passes", type=int, default=1, metavar="N", help="at most this many passes over the pairs (default: 1, enough for the 11,000 of suniq-pairs)")
     a = ap.parse_args()
     if a.passes < 1:
         ap.error("-p must be 1 or more")
@@ -202,7 +218,7 @@ def main():
     judge = Judge()
     before = judge.score(sets["test"])
     judge.train(sets["train"], sets["check"], a.passes)
-    after, fits = judge.score(sets["test"]), cutoff(judge.score(sets["check"]))
+    after, fits = judge.score(sets["test"]), advice(judge.score(sets["check"]))
     judge.give_to_ollama(a.name, like)
     seen = sets["test"][:20]
     off = sum(abs(model.yes(a.name, suniq.QUESTION, suniq.both(x, y)) - p) for (x, y, _), (p, _) in zip(seen, after)) / len(seen)

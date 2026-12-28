@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """suniq-pairs: look-alike lines from your own text, to teach suniq what counts as the same.
 
-    journalctl --since -2days | suniq-pairs -k 5 > pairs.tsv
+    journalctl --since -14days | suniq-pairs -k 5 > pairs.tsv
     suniq-pairs -q "Would one support case cover both tickets?" < tickets.txt > pairs.tsv
 
 Picks pairs that are close in meaning, as suniq does, and classif answers
 QUESTION for each. Few lines of a real log say the same in other words, so for
-half of the training pairs a local model writes line B: one that means the same,
-and one that only looks like it. The check and test pairs are all your own lines.
+two thirds of the training pairs a local model writes line B: one that means the
+same, and one that only looks like it. The check and test pairs are all your own lines.
 Columns: answer, p(yes), set, from, line A, line B. The answer
 is same, different, or ? where classif is unsure. The answers are your
 definition: read them, change the ones you disagree with, then run suniq-train.
@@ -34,7 +34,9 @@ import model
 import shell
 
 SETS = {"test": 0.18, "check": 0.12}   # the rest is for training
-LINES = 3000    # more are sampled; every line is compared with every other in its set
+ENOUGH = {"test": 800, "check": 500}   # pairs; above that they cost time and teach nothing
+WORDY = re.compile(r"(?:[^\W\d_]{3,}.*?){3}")   # with lines to spare, those with fewer words stay out: they say too little
+LINES = 6000    # more are sampled; every line is compared with every other in its set
 EACH = 300      # of them from one source, so a program that writes a lot does not crowd out the others
 TAKES = 3       # how often one line is reworded when there are few
 YES, NO = 0.7, 0.3   # classif's answers in between are unsure
@@ -70,8 +72,10 @@ def sources(files, key):
     return list(found.values())
 
 
-def sample(rows, rng):
+def sample(rows, key, rng):
     """At most LINES of the rows, and at most EACH from one named source."""
+    if len(rows) > LINES:
+        rows = [(x, at) for x, at in rows if WORDY.search(" ".join(x.split()[key:]))]
     seen, out = collections.Counter(), []
     for x, at in rng.sample(rows, len(rows)):
         seen[at] += 1
@@ -153,7 +157,7 @@ def main():
     ap = argparse.ArgumentParser(prog="suniq-pairs", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", metavar="FILE")
     ap.add_argument("-k", "--key", type=int, metavar="N", help="word N of each line names its program, and the message follows it: 5 in journalctl's and syslog's lines")
-    ap.add_argument("-n", "--pairs", type=int, default=2000, metavar="N", help="at most this many pairs (default: 2000)")
+    ap.add_argument("-n", "--pairs", type=int, default=11000, metavar="N", help="at most this many pairs (default: 11000)")
     ap.add_argument("-q", "--question", default=suniq.QUESTION, help="what makes two lines the same: a question about line A and line B "
                     "that yes answers (default: suniq's own, whether both report the same problem)")
     ap.add_argument("--reword", metavar="MODEL", default="gemma4:e4b", help="the model in Ollama that writes lines (default: gemma4:e4b)")
@@ -165,10 +169,10 @@ def main():
     rows = sources(a.files, a.key)
     if not rows:
         return shell.NONE
-    held = hold_back(sample(rows, rng), rng)
-    want = {s: round(a.pairs * share) for s, share in SETS.items()}
+    held = hold_back(sample(rows, a.key or 0, rng), rng)
+    want = {s: min(round(a.pairs * share), ENOUGH[s]) for s, share in SETS.items()}
     learn = a.pairs - sum(want.values())
-    new = reworded(held["train"], learn // 2, a.question, a.reword, a.key or 0, rng) if a.reword and held["train"] else []
+    new = reworded(held["train"], learn * 2 // 3, a.question, a.reword, a.key or 0, rng) if a.reword and held["train"] else []
     pairs = [("train", *p) for p in new] + [(s, *p) for s, n in {**want, "train": learn - len(new)}.items() for p in look_alikes(held[s], n, rng)]
     if len(pairs) < a.pairs / 2 and sys.stderr.isatty():
         shell.note("suniq-pairs", f"only {len(pairs)} pairs from {len(rows)} different lines, more text would give more")

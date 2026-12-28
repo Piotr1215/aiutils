@@ -32,19 +32,50 @@ Neither side is enough. In `examples/mail.txt` the rules find 4 of 10 items, the
 The small judge behind `--fast` is trained on pairs of lines with an answer each, so it can learn another idea of "the same" from yours. The command and its flags stay as they are.
 
 ```bash
-journalctl --since -2days | suniq-pairs -k 5 > pairs.tsv        # classif answers each pair: same, different or ?
-$EDITOR pairs.tsv                                               # the answers are the definition, so correct them
-suniq-train my-judge pairs.tsv                                  # learns from them, and shows before and after
-journalctl -p err -n 500 | AIUTILS_JUDGE=my-judge suniq --fast -t 0.44 -c   # with the -t that suniq-train printed
+journalctl --since -14days | suniq-pairs -k 5 > pairs.tsv   # classif answers each pair: same, different or ?
+$EDITOR pairs.tsv                                           # the answers are the definition, so correct them
+suniq-train my-judge pairs.tsv                              # learns from them, and shows before and after
+journalctl -p err -n 500 | AIUTILS_JUDGE=my-judge suniq --fast -c
 ```
 
-Few lines of a real log say the same in other words, so for half of the training pairs a local model, `gemma4:e4b`, writes one of the two lines. That is the one place where a command here adds words, and `--no-reword` turns it off. Varied text matters more than many pairs. On one laptop, 1,300 training pairs drawn from 8,000 different lines ranked new pairs almost as well as the 9,300 behind `same-v1`, the judge `--fast` asks by default. The same number drawn from 800 lines did clearly worse, and 350 pairs were too few.
+On a laptop with a 12 GB card, 11,000 pairs took about an hour to make and 15 minutes to learn. Nothing leaves the machine.
 
-`suniq-pairs -q` puts another question to `classif`, for example whether one support case would cover both tickets. `suniq-train` trains a LoRA add-on of 10 million weights for the 596 million of [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B), and keeps the pass that did best on the check pairs.
+### The examples
 
-The numbers at the end come from pairs kept out of the training. `-k` keeps whole programs out, which is the honest test. They say how often the judge agrees with the answers in the file, so they are as good as those answers. A wrong join hides a problem and a missed one only repeats it, so `suniq-train` also prints a `-t` at which about 2% of the different check pairs join. On other text it can be more: we saw 5%. Use that `-t`: a judge trained on few pairs is seldom sure enough for the default of 0.91.
+`suniq-pairs` picks pairs that are close in meaning, the ones `suniq` would ask about. From a small log:
 
-Look through the training pairs for a word or a form that gives the answer away, such as a date, a program or a customer. If every pair across two customers says `same`, the judge learns that and never reads the problem.
+| answer | p | line A | line B |
+|---|---|---|---|
+| same | 0.93 | worker postgres db-1 unreachable, giving up after 5 attempts | worker could not connect to postgres on db-1 |
+| different | 0.01 | api password authentication failed for db user app | worker could not connect to postgres on db-1 |
+| ? | 0.43 | backup no space left on device | backup write /var/backups/db-1.tar: disk quota exceeded |
+
+`p` is how sure `classif` is of a yes. Pairs with a `?` stay out of the training until you answer them. Put your own answer wherever you disagree, because the judge learns the answers and nothing else. `-q` asks another question, for example whether one support case would cover both tickets.
+
+Few lines of a real log say the same in other words, so for two thirds of the training pairs a local model, `gemma4:e4b`, writes one of the two lines. That is the one place where a command here adds words, and `--no-reword` turns it off.
+
+### The training
+
+`suniq-train` leaves the 596 million weights of [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) as they are and trains a LoRA add-on of 10 million. Then it merges the two and gives the result to Ollama. The answer is one token, yes or no, and only that token is trained.
+
+The test comes from pairs kept out of the training. With `-k` those are whole programs, so the judge meets lines of programs it never saw. A second set, also kept out, helps to pick the cutoff. The numbers say how often the judge agrees with the answers in the file, so they are as good as those answers.
+
+A wrong join hides a problem and a missed one only repeats a line. So the usual cutoff, 0.91, stays unless the judge finds far too little with it. Then `suniq-train` prints another one, at which about 2% of the different check pairs join.
+
+### What makes a good judge
+
+All judges below were tested on the same pairs, from programs none of them was trained on: 147 that say the same and 958 that do not, at the cutoff of 0.91. The answers are `classif`'s, and each judge was trained once, so small gaps mean little.
+
+| Learned from | Same pairs found | Different pairs joined |
+|---|---:|---:|
+| 947 pairs, 28% of them same | 11 | 0 |
+| the same 947, both answers with equal weight | 38 | 5 |
+| 9,032 pairs from the commands above, 43% same | 77 | 5 |
+| 9,328 pairs, 49% same (`same-v1`, the default) | 96 | 4 |
+
+- Bring many examples from many programs. `suniq-train` gives both answers equal weight, but it cannot make up for text that is missing.
+- Train on lines as `suniq` will read them. The third judge learned from lines with a date and a program in front, the test lines have none. With a date in front it finds 110 and joins 28, `same-v1` 103 and 17.
+- Look for a word or a form that gives the answer away. In an early version the reworded lines had no date, and pairs with such a line said `same` four times as often as the others. The judge learned to look for the missing date, and found 3 of 55 same pairs among real lines, even at a cutoff of 0.5. A customer name can do the same.
 
 `pairs.tsv` holds your lines, and the model has learned from them. Git ignores `*.tsv` here. Share neither unless you would share the lines.
 

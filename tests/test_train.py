@@ -56,7 +56,7 @@ class Pairs(Runners):
         text = "".join(f"a{'x' * n} full\n" for n in range(40))
         code, rows, _ = self.rows("./suniq-pairs -n 100", text)
         new = [r for r in rows if "reworded" in r[4] + r[5]]
-        self.assertEqual((code, len(new), {r[2] for r in new}, {r[2] for r in rows}), (0, 35, {"train"}, {"train", "check", "test"}))
+        self.assertEqual((code, len(new), {r[2] for r in new}, {r[2] for r in rows}), (0, 46, {"train"}, {"train", "check", "test"}))
         self.assertEqual({r[0] for r in new}, {"same", "different"})
         self.assertEqual(len(self.rows("./suniq-pairs", "one full\n")[1]), 2 * pairs.TAKES)
         self.assertEqual(self.sh("./suniq-pairs --reword missing", text)[0], 2)
@@ -90,9 +90,14 @@ class HoldBack(unittest.TestCase):
             self.assertGreater(len(out["train"]), sum(sizes.values()) / 2)
 
     def test_a_chatty_program_does_not_crowd_out_the_others(self):
-        rows = [(f"big {n}", "big") for n in range(9000)] + [(f"small {n}", "small") for n in range(50)]
-        self.assertEqual(collections.Counter(at for _, at in pairs.sample(rows, random.Random(1))), {"big": pairs.EACH, "small": 50})
-        self.assertEqual(len(pairs.sample([(str(n), "-") for n in range(9000)], random.Random(1))), pairs.LINES)
+        rows = [(f"big disk nearly full {n}", "big") for n in range(9000)] + [(f"small disk nearly full {n}", "small") for n in range(50)]
+        self.assertEqual(collections.Counter(at for _, at in pairs.sample(rows, 0, random.Random(1))), {"big": pairs.EACH, "small": 50})
+        self.assertEqual(len(pairs.sample([(f"disk nearly full {n}", "-") for n in range(9000)], 0, random.Random(1))), pairs.LINES)
+
+    def test_lines_with_few_words_stay_out_only_when_there_are_enough(self):
+        few, many = [("host x: 0x1f", "x")] * 9, [("host y: disk nearly full", f"y{n}") for n in range(pairs.LINES)]
+        self.assertEqual(len(pairs.sample(few, 2, random.Random(1))), 9)
+        self.assertEqual({x for x, _ in pairs.sample(few + many, 2, random.Random(1))}, {many[0][0]})
 
     def test_too_few_programs_fall_back_to_lines_and_say_so(self):
         for sizes in ({"a": 50, "b": 50}, {"-": 100}):
@@ -125,6 +130,18 @@ class Train(unittest.TestCase):
                            ("same\t\ttrain\t-\ta\tb\n", "no pair in train says different")):
             with self.assertRaisesRegex(RuntimeError, want):
                 self.read(text)
+
+    def test_the_usual_cutoff_stays_while_it_finds_two_thirds(self):
+        sure, no = train.suniq.SURE, [(0.01, False)] * 100
+        self.assertEqual(train.advice([(sure, True)] * 7 + [(0.5, True)] * 3 + no), sure)
+        self.assertLess(train.advice([(sure, True)] * 6 + [(0.5, True)] * 4 + no), sure)
+        self.assertGreater(train.advice([(1, True)] * 9 + [(sure, False)] * 5 + no), sure)
+
+    def test_both_answers_count_the_same(self):
+        rows = [("a", "b", True)] * 10 + [("a", "c", False)] * 40
+        no, yes = train.shares(rows)
+        self.assertAlmostEqual(yes * 10, no * 40)
+        self.assertAlmostEqual(yes * 10 + no * 40, len(rows))
 
     def test_the_cutoff_joins_at_most_the_share_allowed(self):
         scored = [(n / 100, False) for n in range(100)] + [(0.9, True)]
