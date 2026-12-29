@@ -106,3 +106,7 @@ ln -s "$PWD/pii" "$PWD"/sem* ~/.local/bin/
 `sempairs` also needs `ollama pull gemma4:e4b`. `semtrain` needs an NVIDIA card with 4 GB free and `ollama pull qwen3:0.6b`. Its libraries and the model it starts from are fetched on the first run and take 8 GB of disk.
 
 Tests need no model: `python3 -m unittest discover -s tests`
+
+## License
+
+MIT, see [LICENSE](LICENSE). The models have their own licenses, `--card` names them.
