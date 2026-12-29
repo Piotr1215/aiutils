@@ -70,7 +70,7 @@ class Embed(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         ask = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/api/show":
-            got = {"model_info": {"general.architecture": "qwen3", **{f"aiutils.{k}": v for k, v in CARRIES.get(ask["model"], {}).items()}}}
+            got = {"model_info": {"general.architecture": "qwen3", **{f"semutils.{k}": v for k, v in CARRIES.get(ask["model"], {}).items()}}}
         elif self.path == "/api/generate":
             ASKED.append(ask)
             a, b = ask["prompt"].split("user\n")[1].split("<|im_end|>")[0].split("\n")
@@ -116,7 +116,7 @@ class Runners(unittest.TestCase):
         fake.parent.mkdir()
         fake.write_text(FAKE_JUDGE)
         fake.chmod(0o755)
-        cls.env = {**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}", "AIUTILS_SOCKET": path, "AIUTILS_NO_START": "1", "AIUTILS_JUDGE": "small", "PYTHONDONTWRITEBYTECODE": "1",
+        cls.env = {**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}", "SEMUTILS_SOCKET": path, "SEMUTILS_NO_START": "1", "SEMUTILS_JUDGE": "small", "PYTHONDONTWRITEBYTECODE": "1",
                    "OLLAMA_HOST": f"127.0.0.1:{cls.servers[1].server_port}"}
 
     @classmethod
@@ -173,7 +173,7 @@ class Tools(Runners):
         self.assertEqual(self.sh("./pii", "[person] Anna Schmidt")[1], b"1:10\tperson\tAnna Schmidt\tmodel\n")
 
     def test_without_the_model_rules_still_print_and_exit_is_2(self):
-        for env, text in (({"AIUTILS_SOCKET": "/nonexistent/s"}, ""), ({}, "BREAK ")):
+        for env, text in (({"SEMUTILS_SOCKET": "/nonexistent/s"}, ""), ({}, "BREAK ")):
             code, out, err = self.sh("./pii", text + "a@example.com\n", **env)
             self.assertEqual((code, b"\trule" in out), (2, True))
             self.assertIn("model is not available", err)
@@ -267,7 +267,7 @@ class Tools(Runners):
 
     def test_semuniq_m_with_a_judge_that_carries_nothing_is_fast_with_that_judge(self):
         for text in ("a twin\nmy twin\n", "a full\nis full\n"):
-            self.assertEqual(self.sh("./semuniq -m plain", text), self.sh("./semuniq --fast", text, AIUTILS_JUDGE="plain"))
+            self.assertEqual(self.sh("./semuniq -m plain", text), self.sh("./semuniq --fast", text, SEMUTILS_JUDGE="plain"))
         ASKED.clear()
         self.sh("./semuniq -m plain", "a twin\nmy twin\n")
         self.assertIn(semuniq.QUESTION, ASKED[0]["prompt"])
@@ -287,7 +287,7 @@ class Tools(Runners):
         self.assertIn("1 pairs got no answer from plain", err)
 
     def test_semuniq_fast_without_its_model_exits_2(self):
-        code, out, err = self.sh("./semuniq --fast", "a twin\nmy twin\n", AIUTILS_JUDGE="missing")
+        code, out, err = self.sh("./semuniq --fast", "a twin\nmy twin\n", SEMUTILS_JUDGE="missing")
         self.assertEqual((code, out), (2, b"a twin\nmy twin\n"))
         self.assertIn("rules only", err)
 
@@ -329,10 +329,10 @@ class Cards(Runners):
 
     def test_the_card_names_the_versions_the_tools_run(self):
         """A new model needs new figures: measure again, then change both."""
-        code = {t: (ROOT / t).read_text() for t in ("aiutilsd", "semsort", "semuniq")}
+        code = {t: (ROOT / t).read_text() for t in ("semutilsd", "semsort", "semuniq")}
         (pii,), (semsort,), (close, _, fast) = (CARDS[t]["models"] for t in ("pii", "semsort", "semuniq"))
-        self.assertIn(f'MODEL = "{pii["name"]}"', code["aiutilsd"])
-        self.assertIn(f'REVISION = "{pii["version"]}"', code["aiutilsd"])
+        self.assertIn(f'MODEL = "{pii["name"]}"', code["semutilsd"])
+        self.assertIn(f'REVISION = "{pii["version"]}"', code["semutilsd"])
         self.assertIn(f'default="{semsort["name"].removesuffix(":latest")}"', code["semsort"])
         self.assertEqual((close["name"], close["version"]), (semsort["name"], semsort["version"]))
         self.assertIn(f'"{fast["name"]}"', code["semuniq"])

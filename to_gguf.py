@@ -82,13 +82,13 @@ def pair(key, value):
 
 def to_gguf(like, checkpoint_dir, output, package=None):
     """Write the merged checkpoint in checkpoint_dir to output, with the metadata
-    of the GGUF file like, and each entry of package as aiutils.<key>. Matrices are
+    of the GGUF file like, and each entry of package as semutils.<key>. Matrices are
     stored as F16, vectors as F32."""
     output = pathlib.Path(output)
     if output.exists():
         raise RuntimeError(f"{output} exists")
     count, keys = metadata(like)
-    added = [pair(f"aiutils.{k}", v) for k, v in (package or {}).items()]
+    added = [pair(f"semutils.{k}", v) for k, v in (package or {}).items()]
     part = output.with_name(output.name + ".part")
     with safe_open(pathlib.Path(checkpoint_dir) / "model.safetensors", "pt") as weights:
         table, at, order = b"", 0, []

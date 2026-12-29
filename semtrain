@@ -202,7 +202,7 @@ class Judge:
 
     def give_to_ollama(self, name, like, package):
         from to_gguf import to_gguf
-        cache = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "aiutils"
+        cache = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "semutils"
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as d:
             self.net.merge_and_unload().save_pretrained(d, max_shard_size="4GB")

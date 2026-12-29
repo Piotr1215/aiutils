@@ -1,4 +1,4 @@
-"""The runners behind the tools: Ollama for what it can run, aiutilsd for what it
+"""The runners behind the tools: Ollama for what it can run, semutilsd for what it
 cannot, started when it is not running. The tools stay plain Python that starts
 at once, and a runner can change without touching them."""
 import json
@@ -13,13 +13,13 @@ import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 WINDOW, OVERLAP = 800, 150   # characters; the model is fastest at this size and slows sharply past 2000
-START = 90   # seconds aiutilsd may take to load the model
+START = 90   # seconds semutilsd may take to load the model
 
 
 def socket_path():
-    if p := os.environ.get("AIUTILS_SOCKET"):
+    if p := os.environ.get("SEMUTILS_SOCKET"):
         return pathlib.Path(p)
-    return pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "aiutils" / "aiutilsd.sock"
+    return pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "semutils" / "semutilsd.sock"
 
 
 def connect():
@@ -34,16 +34,16 @@ def connect():
 
 
 def started():
-    """A connection to aiutilsd, started first if need be."""
+    """A connection to semutilsd, started first if need be."""
     try:
         return connect()
     except (FileNotFoundError, ConnectionRefusedError):
-        if os.environ.get("AIUTILS_NO_START"):
-            raise RuntimeError("aiutilsd is not running") from None
-    log = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "aiutils" / "aiutilsd.log"
+        if os.environ.get("SEMUTILS_NO_START"):
+            raise RuntimeError("semutilsd is not running") from None
+    log = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "semutils" / "semutilsd.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w") as out:
-        child = subprocess.Popen([HERE / "aiutilsd", str(socket_path())], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+        child = subprocess.Popen([HERE / "semutilsd", str(socket_path())], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
     end = time.monotonic() + START
     while time.monotonic() < end:
         time.sleep(0.1)
@@ -52,7 +52,7 @@ def started():
         except (FileNotFoundError, ConnectionRefusedError):
             if child.poll():   # 0 means another one is starting
                 break
-    raise RuntimeError(f"aiutilsd did not start, see {log}")
+    raise RuntimeError(f"semutilsd did not start, see {log}")
 
 
 def spans(text, labels, threshold):
@@ -74,7 +74,7 @@ def ask(text, labels, threshold):
         f.flush()
         answer = f.readline()
     if not answer:
-        raise RuntimeError("aiutilsd closed the connection without an answer")
+        raise RuntimeError("semutilsd closed the connection without an answer")
     answer = json.loads(answer)
     if "error" in answer:
         raise RuntimeError(answer["error"])
@@ -107,7 +107,7 @@ def embeddings(texts, name):
 def package(name):
     """What semtrain stored inside the judge: its question, its cutoff, how it did. {} for a model that carries nothing."""
     info = ollama("/api/show", {"model": name})["model_info"]
-    return {k.removeprefix("aiutils."): v for k, v in info.items() if k.startswith("aiutils.")}
+    return {k.removeprefix("semutils."): v for k, v in info.items() if k.startswith("semutils.")}
 
 
 def prompt(question, text):

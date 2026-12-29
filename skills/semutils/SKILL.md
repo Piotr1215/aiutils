@@ -1,5 +1,5 @@
 ---
-name: aiutils
+name: semutils
 description: >-
   Small local models as shell commands. Use before you read a long log or
   list, to find lines by meaning, to get a yes or no about a text, or to

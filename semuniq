@@ -31,7 +31,7 @@ QUESTION = ("Do line A and line B report the same problem or event, so that one 
             "Different numbers, ids or wording do not matter. A different cause, component or outcome does.")
 # A 0.6B model trained on classif's answers. Its question and text must stay as in
 # training. At SURE it joined 1% of the different pairs in validation.
-SMALL = os.environ.get("AIUTILS_JUDGE", "same-v1:0.6b")
+SMALL = os.environ.get("SEMUTILS_JUDGE", "same-v1:0.6b")
 SURE = 0.91
 # What a small judge needs to work as it was tested. semtrain stores it inside
 # the judge, so another default here does not change a judge made before.

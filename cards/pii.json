@@ -5,7 +5,7 @@
   "out": "one finding a line: line:col, kind, text, who caught it; --mask prints the text itself",
   "exit": {"0": "found", "1": "nothing found", "2": "error or incomplete"},
   "models": [
-    {"role": "finds names, streets, dates and other loose forms", "name": "fastino/gliner2-privacy-filter-PII-multi", "version": "bb79244e189b0b5ae62b0abe00922b5931800864", "runner": "aiutilsd", "memory": "2.3 GB RAM, no GPU", "license": "Apache-2.0"}
+    {"role": "finds names, streets, dates and other loose forms", "name": "fastino/gliner2-privacy-filter-PII-multi", "version": "bb79244e189b0b5ae62b0abe00922b5931800864", "runner": "semutilsd", "memory": "2.3 GB RAM, no GPU", "license": "Apache-2.0"}
   ],
   "harness": [
     "exact rules for e-mail, IBAN, card, IP and phone numbers",

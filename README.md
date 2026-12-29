@@ -1,10 +1,10 @@
-# aiutils
+# semutils
 
 Small local models as Unix commands, in the spirit of coreutils and moreutils. Text in, text out, and an exit code.
 
 | Command | What it does | Runner |
 | --- | --- | --- |
-| `pii` | Finds or masks personal data, with exact rules and a model side by side | `aiutilsd`, [GLiNER2-PII](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi) on the CPU |
+| `pii` | Finds or masks personal data, with exact rules and a model side by side | `semutilsd`, [GLiNER2-PII](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi) on the CPU |
 | `semuniq` | Groups lines that say the same thing in other words, with `uniq`'s flags | Ollama, then `classif` as judge |
 | `semsort` | Sorts lines by closeness to a meaning | Ollama, `embeddinggemma` |
 
@@ -87,12 +87,12 @@ All judges below were tested on the same pairs, from programs none of them was t
 
 ## For agents
 
-`skills/aiutils/SKILL.md` tells an agent which command answers which question, what comes back and what the exit codes mean. Claude Code and Codex read the same file:
+`skills/semutils/SKILL.md` tells an agent which command answers which question, what comes back and what the exit codes mean. Claude Code and Codex read the same file:
 
 ```bash
 mkdir -p ~/.claude/skills ~/.agents/skills
-ln -s "$PWD/skills/aiutils" ~/.claude/skills/    # Claude Code
-ln -s "$PWD/skills/aiutils" ~/.agents/skills/    # Codex
+ln -s "$PWD/skills/semutils" ~/.claude/skills/    # Claude Code
+ln -s "$PWD/skills/semutils" ~/.agents/skills/    # Codex
 ```
 
 The commands run on your machine, but what an agent reads of their output goes to its model. End the pipe with `pii --mask` when that matters.
@@ -105,7 +105,7 @@ Do not expect better answers from a strong model. In twelve runs on a made-up lo
 - Results go to stdout, notes to stderr. Exit 2 means the answer is incomplete.
 - A command picks, orders, marks or masks your text. It never adds words of its own.
 - Input goes to a socket only you can open, or to the Ollama that `OLLAMA_HOST` names.
-- `aiutilsd` starts on first use and exits after an idle minute. `AIUTILS_IDLE` sets the seconds.
+- `semutilsd` starts on first use and exits after an idle minute. `SEMUTILS_IDLE` sets the seconds.
 
 ## Install
 
