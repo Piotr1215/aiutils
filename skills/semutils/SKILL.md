@@ -24,11 +24,27 @@ Drop the routine lines with `grep -v`, then run `semuniq -c` on the rest. Now a 
 - One problem can still be in two groups. Add their counts.
 - Look at the original lines with `grep` before you act on them.
 
+## Labels
+
+`sempairs` writes pairs of lines to a file, and `semtrain` teaches a small model from them what counts as the same. You can answer the pairs that still say `?`:
+
+```bash
+semlabel -l pairs.tsv | head -50                          # line number, answer, line A, line B
+printf '14 same\n31 different\n' | semlabel -s pairs.tsv   # by line number, saved in the file
+```
+
+- Ask the person for the rule first, in one sentence, such as "same when one fix solves both". The model learns whatever the answers say, so do not make up a rule.
+- A word like "topic" can be read narrowly or widely, and that changes many answers. Before you label the rest, show the person two or three pairs that depend on it, and ask.
+- Read each pair and answer it by the rule. Do not answer with a script that matches words.
+- When the rule does not settle a pair, leave the `?` and show the person those pairs. `semtrain` skips them.
+- At the end, ask the person to check with `semlabel -a pairs.tsv`. It shows one pair at a time and needs a terminal, so you cannot run it.
+
 ## Results
 
 | Command | 0 | 1 | 2 |
 | --- | --- | --- | --- |
 | `semuniq`, `semsort` | done | | error or incomplete |
+| `semlabel` | done | no pair is open | error, nothing changed |
 | `classif` | yes | no, or it cannot tell | no answer |
 | `pii` | found something | found nothing | error or incomplete |
 

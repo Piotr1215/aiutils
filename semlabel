@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""semlabel: answer the pairs that sempairs left open, one at a time.
+
+    semlabel pairs.tsv                          # you: one pair, one key, saved at once
+    semlabel -l pairs.tsv | head -20            # a program: open pairs as line number, answer, line A, line B
+    echo "14 same" | semlabel -s pairs.tsv      # and its answers, by line number
+    semlabel -l pairs.tsv | sed "s/?/different/" | semlabel -s pairs.tsv
+
+Changes only the first column of PAIRS, to same, different or ?. Without -l and
+-s it shows each open pair on the terminal. Your answers are the definition
+semtrain learns, so decide first what makes two lines the same, and keep to it.
+Pairs that say ? are not learned.
+
+-s takes same, different or ? after the line number. When the two lines follow,
+as -l prints them, they must be the ones in the file. One bad line, and
+nothing is changed.
+
+Exit: 0, 1 when there is no pair to show, 2 on error."""
+import argparse
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import termios
+import textwrap
+import tty
+
+import shell
+
+ANSWERS = ("same", "different", "?")
+KEYS = {"s": "same", "d": "different", "?": "?"}
+HELP = "s same   d different   ? leave out   space next   u back   q quit"
+
+
+def read(path):
+    """The lines of the file, and {line number: its six cells}."""
+    lines = path.read_bytes().decode("utf-8", "surrogateescape").split("\n")
+    rows = {}
+    for n, x in enumerate(lines, 1):
+        cells = x.split("\t")
+        if n == 1 and cells[0] == "answer" or not x.strip():
+            continue
+        if len(cells) != 6 or cells[0] not in ANSWERS:
+            raise RuntimeError(f"{path}:{n}: want answer (same, different or ?), p, set, from, line A, line B with tabs between")
+        rows[n] = cells
+    return lines, rows
+
+
+def save(path, answers):
+    """Write {line number: (answer, line A, line B)} into the file as it is now,
+    which someone else may have changed since. The file is replaced in one
+    step, so stopping halfway loses nothing."""
+    path = path.resolve()   # a link stays a link
+    lines, rows = read(path)
+    for n, (word, *pair) in answers.items():
+        if n not in rows:
+            raise RuntimeError(f"{path}:{n}: no pair on this line")
+        if pair != rows[n][4:]:
+            raise RuntimeError(f"{path}:{n}: another pair is on this line now, nothing changed")
+        lines[n - 1] = "\t".join([word, *rows[n][1:]])
+    fd, new = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write("\n".join(lines).encode("utf-8", "surrogateescape"))
+        shutil.copymode(path, new)
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
+
+
+def told(stream, rows):
+    """{line number: (answer, line A, line B)} from lines like "14 same"."""
+    out = {}
+    for x in stream.read().decode("utf-8", "surrogateescape").split("\n"):
+        if not x.strip():
+            continue
+        cells = x.split("\t")
+        if len(cells) != 4:   # not as -l prints it
+            cells = x.split()
+        if len(cells) not in (2, 4) or not cells[0].isdecimal() or cells[1] not in ANSWERS:
+            raise RuntimeError(f"want a line number and same, different or ?, nothing changed: {x[:60]}")
+        n, word, *pair = int(cells[0]), *cells[1:]
+        if n not in rows:
+            raise RuntimeError(f"no pair on line {n}, nothing changed")
+        if n in out:
+            raise RuntimeError(f"line {n} has two answers, nothing changed")
+        out[n] = (word, *(pair or rows[n][4:]))
+    return out
+
+
+def screen(path, n, cells, at, total):
+    """One pair, as the terminal shows it, folded to its width."""
+    width = max(20, min(shutil.get_terminal_size().columns, 100))
+    # a log line can hold codes that would move the cursor or clear the screen
+    a, b = ("".join(c if c.isprintable() else "·" for c in x) for x in cells[4:])
+    a, b = (textwrap.fill(f"{name}   {x}", width, subsequent_indent="    ", break_on_hyphens=False) for name, x in (("A", a), ("B", b)))
+    guess = f"classif's yes: {cells[1]}" if cells[1] else "no answer from classif"
+    return "\n\n".join([f"pair {at} of {total}, {path.name} line {n}", a, b, f"now: {cells[0]}   {guess}", HELP])
+
+
+def ask(path, todo):
+    """Show each pair of todo and save each answer. Returns how many got one."""
+    fd = sys.stdin.fileno()
+    before, answered, i = termios.tcgetattr(fd), set(), 0
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)
+        while i < len(todo):
+            n = todo[i]
+            _, rows = read(path)
+            if n not in rows:
+                raise RuntimeError(f"{path}: the file has changed, start again")
+            print("\033[H\033[2J" + screen(path, n, rows[n], i + 1, len(todo)), flush=True)
+            while (key := os.read(fd, 1).decode("latin-1")) not in (*KEYS, " ", "\n", "u", "q", ""):
+                pass
+            if key in ("q", ""):
+                break
+            if key in KEYS:
+                save(path, {n: (KEYS[key], *rows[n][4:])})
+                answered.add(n)
+            i = max(0, i - 1) if key == "u" else i + 1
+        return len(answered)
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, before)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="semlabel", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("pairs", metavar="PAIRS", type=pathlib.Path, help="the file from sempairs")
+    ap.add_argument("-a", "--all", action="store_true", help="also the pairs that have an answer, to check them")
+    how = ap.add_mutually_exclusive_group()
+    how.add_argument("-l", "--list", action="store_true", help="print the pairs and ask nothing")
+    how.add_argument("-s", "--set", action="store_true", help='read answers from stdin, one "LINE ANSWER" per line')
+    a = ap.parse_args()
+    _, rows = read(a.pairs)
+    if a.set:
+        if sys.stdin.isatty():
+            raise RuntimeError('no input: pipe lines like "14 same" in')
+        answers = told(sys.stdin.buffer, rows)
+        save(a.pairs, answers)
+        left = sum(cells[0] == "?" for cells in read(a.pairs)[1].values())
+        print(f"{len(answers)} answered, {left} open")
+        return shell.FOUND
+    todo = [n for n, cells in rows.items() if a.all or cells[0] == "?"]
+    if a.list:
+        for n in todo:
+            sys.stdout.buffer.write("\t".join([str(n), rows[n][0], *rows[n][4:]]).encode("utf-8", "surrogateescape") + b"\n")
+        return shell.FOUND if todo else shell.NONE
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise RuntimeError("no terminal: use -l to list the open pairs and -s to answer them")
+    if not todo:
+        print(f"no pair is open among {len(rows)}, -a shows them all")
+        return shell.NONE
+    done = ask(a.pairs, todo)
+    left = sum(cells[0] == "?" for cells in read(a.pairs)[1].values())
+    print(f"\n{done} answered, {left} open")
+    return shell.FOUND
+
+
+if __name__ == "__main__":
+    shell.run("semlabel", main)

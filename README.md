@@ -33,10 +33,12 @@ The small judge behind `--fast` is trained on pairs of lines with an answer each
 
 ```bash
 journalctl --since -14days | sempairs -k 5 > pairs.tsv   # classif answers each pair: same, different or ?
-$EDITOR pairs.tsv                                        # the answers are the definition, so correct them
+semlabel pairs.tsv                                       # you answer the open ones, one key each
 semtrain my-judge pairs.tsv                              # learns from them, and shows before and after
 journalctl -p err -n 500 | semuniq -m my-judge -c
 ```
+
+`my-judge` is a name you make up. `semtrain` learns from `pairs.tsv` and saves a new model under that name in Ollama, and `semuniq -m` uses it.
 
 The name is all you need. `semtrain` stores the rest inside the Ollama model: the question, the cutoff that fits this judge, the embedding model that picks the pairs, and how it did on the test. `ollama cp` copies all of it, and `semuniq -m my-judge --card` prints it.
 
@@ -52,7 +54,25 @@ On a laptop with a 12 GB card, 11,000 pairs took about an hour to make and 15 mi
 | different | 0.01 | api password authentication failed for db user app | worker could not connect to postgres on db-1 |
 | ? | 0.43 | backup no space left on device | backup write /var/backups/db-1.tar: disk quota exceeded |
 
-`p` is how sure `classif` is of a yes. Pairs with a `?` stay out of the training until you answer them. Put your own answer wherever you disagree, because the judge learns the answers and nothing else. `-q` asks another question, for example whether one support case would cover both tickets.
+`p` is how sure `classif` is of a yes. Pairs with a `?` stay out of the training until you answer them. Put your own answer wherever you disagree, because the judge learns the answers and nothing else.
+
+`semlabel pairs.tsv` shows the open pairs one at a time and saves each answer at once, so you can stop and go on later. `-a` shows the answered ones too:
+
+```
+pair 1 of 1, pairs.tsv line 2
+
+A   02:15 backup no space left on device
+
+B   02:16 backup write /var/backups/db-1.tar: disk quota exceeded
+
+now: ?   classif's yes: 0.43
+
+s same   d different   ? leave out   space next   u back   q quit
+```
+
+A program or an agent answers by line number: `semlabel -l pairs.tsv` lists the open pairs, and `echo "2 different" | semlabel -s pairs.tsv` sets one. The file is plain text with tabs, so an editor works as well. The skill below tells an agent how to label: ask for the rule, read each pair, and leave open what the rule does not settle.
+
+`sempairs -q` asks another question, for example whether one support case would cover both tickets.
 
 Few lines of a real log say the same in other words, so for two thirds of the training pairs a local model, `gemma4:e4b`, writes one of the two lines. That is the one place where a command here adds words, and `--no-reword` turns it off.
 
@@ -104,6 +124,7 @@ Do not expect better answers from a strong model. In twelve runs on a made-up lo
 - Input is files or stdin, `-` is stdin. `tail -f log | pii` works.
 - Results go to stdout, notes to stderr. Exit 2 means the answer is incomplete.
 - A command picks, orders, marks or masks your text. It never adds words of its own.
+- No command changes your files, except `semlabel`, which writes the answers into the file you name.
 - Input goes to a socket only you can open, or to the Ollama that `OLLAMA_HOST` names.
 - `semutilsd` starts on first use and exits after an idle minute. `SEMUTILS_IDLE` sets the seconds.
 
