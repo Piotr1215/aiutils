@@ -85,6 +85,20 @@ All judges below were tested on the same pairs, from programs none of them was t
 
 `pii --card` prints what the model and the command around it can do together: versions, licenses, what the command adds, what was measured, what is weak and what nobody measured. `--card -j` prints the same as JSON, for a program that picks a tool. The figures belong to the named model versions. When Ollama has another version, the card says so, and a test fails when a tool's model changes and its card does not.
 
+## For agents
+
+`skills/aiutils/SKILL.md` tells an agent which command answers which question, what comes back and what the exit codes mean. Claude Code and Codex read the same file:
+
+```bash
+mkdir -p ~/.claude/skills ~/.agents/skills
+ln -s "$PWD/skills/aiutils" ~/.claude/skills/    # Claude Code
+ln -s "$PWD/skills/aiutils" ~/.agents/skills/    # Codex
+```
+
+The commands run on your machine, but what an agent reads of their output goes to its model. End the pipe with `pii --mask` when that matters.
+
+Do not expect better answers from a strong model. In twelve runs on a made-up log and made-up customer mail, Claude Opus 5.6 found every problem with the right count, with the skill and without it, and on the log it read about as much. With the skill it picked up these commands unasked. Without it, it wrote a script of its own each time.
+
 ## Contract
 
 - Input is files or stdin, `-` is stdin. `tail -f log | pii` works.
