@@ -77,6 +77,8 @@ class Embed(http.server.BaseHTTPRequestHandler):
             both = {x.split()[-1] for x in (a, b)}
             p = 0.99 if both == {"twin"} else 0.01 if "alien" in both else 0.5
             top = [{"token": "yes", "logprob": math.log(p)}, {"token": "no", "logprob": math.log(1 - p)}]
+            if "mute" in both:   # as a model that was never trained to answer with one word
+                top = [{"token": "Line", "logprob": -0.8}, {"token": "The", "logprob": -1.1}, {"token": "Yes", "logprob": -4.6}]
             got = {"logprobs": [{"top_logprobs": top}]}
         elif self.path == "/api/chat":
             got = {"message": {"content": json.dumps({"same": "reworded full", "different": "reworded empty"})}}
@@ -274,6 +276,15 @@ class Tools(Runners):
         code, out, err = self.sh("./semuniq -m missing", "a twin\nmy twin\n")
         self.assertEqual((code, out), (2, b"a twin\nmy twin\n"))
         self.assertIn("rules only", err)
+
+    def test_semuniq_says_when_a_small_judge_answers_neither_yes_nor_no(self):
+        text = "a twin\nmy twin\nis mute\n"
+        code, out, err = self.sh("./semuniq -m plain", text)
+        self.assertEqual((code, out), (2, b"a twin\nis mute\n"))
+        self.assertIn("got no answer from plain", err)
+        code, out, err = self.sh("./semuniq -m plain -t 0.4", "a mute\nmy mute\n")
+        self.assertEqual((code, out), (2, b"a mute\nmy mute\n"))
+        self.assertIn("1 pairs got no answer from plain", err)
 
     def test_semuniq_fast_without_its_model_exits_2(self):
         code, out, err = self.sh("./semuniq --fast", "a twin\nmy twin\n", AIUTILS_JUDGE="missing")

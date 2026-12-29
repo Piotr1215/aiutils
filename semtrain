@@ -230,7 +230,8 @@ def main():
     after, fits = judge.score(sets["test"]), advice(judge.score(sets["check"]))
     judge.give_to_ollama(a.name, like, package(fits, counts(after, fits), len(sets["train"]), whole))
     seen = sets["test"][:20]
-    off = sum(abs(model.yes(a.name, semuniq.QUESTION, semuniq.both(x, y)) - p) for (x, y, _), (p, _) in zip(seen, after)) / len(seen)
+    said = [model.yes(a.name, semuniq.QUESTION, semuniq.both(x, y)) for x, y, _ in seen]
+    off = sum(1 if q is None else abs(q - p) for q, (p, _) in zip(said, after)) / len(seen)
     if off > 0.05:
         raise RuntimeError(f"{a.name} answers differently in Ollama than in training, by {off:.2f} on average: do not use it")
     print(f"{'test pairs':32}before      after")

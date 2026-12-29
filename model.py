@@ -118,8 +118,11 @@ def prompt(question, text):
 
 def yes(name, question, text):
     """p(yes) from a fine-tuned Qwen3 that answers question about text with one
-    token. The prompt is the one it was trained on, so Ollama adds nothing."""
+    token. The prompt is the one it was trained on, so Ollama adds nothing. None
+    when it wants to write something else, as a model without that training does."""
     got = ollama("/api/generate", {"model": name, "prompt": prompt(question, text), "raw": True, "stream": False, "logprobs": True,
                                    "top_logprobs": 20, "options": {"temperature": 0, "num_predict": 1}})
     p = {t["token"]: t["logprob"] for t in got["logprobs"][0]["top_logprobs"]}
+    if "yes" not in p and "no" not in p:
+        return None
     return 1 / (1 + math.exp(p.get("no", -50.0) - p.get("yes", -50.0)))

@@ -53,7 +53,7 @@ def both(a, b):
 
 
 def by_small(pairs, name, question):
-    """p(same) for each (line, line), from the small judge name."""
+    """p(same) for each (line, line), from the small judge name; None where it says neither yes nor no."""
     out = []
     for n, (a, b) in enumerate(pairs):
         if n % 50 == 0 and sys.stderr.isatty():
@@ -154,7 +154,7 @@ def main():
                 package = {**PACKAGE, **model.package(small)}
                 judge, sure = functools.partial(by_small, name=small, question=package["question"]), package["sure"]
             if missing := join(firsts, group, joined, judge, sure if a.min_p is None else a.min_p, package):
-                broken = f"incomplete, {missing} pairs got no answer from classif and stay apart"
+                broken = f"incomplete, {missing} pairs got no answer from {small or 'classif'} and stay apart"
         except (OSError, RuntimeError) as e:
             broken = f"rules only, the model is not available: {e}"
     out = []
