@@ -69,8 +69,19 @@ def spans(text, labels, threshold):
 
 
 def ask(text, labels, threshold):
+    body = {"text": text.encode("utf-8", "replace").decode(), "labels": labels, "threshold": threshold}
+    return [tuple(x) for x in semutilsd(body)["spans"]]
+
+
+def names(guesses):
+    """For each (guess marked in its context, score): whether the checker calls
+    it a name. None when no checker is installed."""
+    return semutilsd({"check": [(text.encode("utf-8", "replace").decode(), p) for text, p in guesses]})["names"]
+
+
+def semutilsd(body):
     with started() as s, s.makefile("rw", encoding="utf-8") as f:
-        f.write(json.dumps({"text": text.encode("utf-8", "replace").decode(), "labels": labels, "threshold": threshold}) + "\n")
+        f.write(json.dumps(body) + "\n")
         f.flush()
         answer = f.readline()
     if not answer:
@@ -78,7 +89,7 @@ def ask(text, labels, threshold):
     answer = json.loads(answer)
     if "error" in answer:
         raise RuntimeError(answer["error"])
-    return [tuple(x) for x in answer["spans"]]
+    return answer
 
 
 def ollama(path, body=None, timeout=120):

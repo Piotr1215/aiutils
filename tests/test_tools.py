@@ -23,7 +23,7 @@ sys.dont_write_bytecode = True
 pii = SourceFileLoader("pii", str(ROOT / "pii")).load_module()
 semuniq = SourceFileLoader("semuniq", str(ROOT / "semuniq")).load_module()
 NAMES = {"Anna Schmidt": "person", "030 1234567": "phone_number", "a@example.com": "email", "4111": "phone_number",
-         "1234 5678 9012 3456": "payment_card", "regex": "email", "[person]": "person", "person": "person", "[person], [phone]": "person", "a at b dot de": "email"}
+         "1234 5678 9012 3456": "payment_card", "regex": "email", "[person]": "person", "Grafana": "person", "@anna": "person", "person": "person", "[person], [phone]": "person", "a at b dot de": "email"}
 
 
 # classif each: two lines are the same when their last words are; "maybe" is unsure
@@ -50,6 +50,7 @@ print(json.dumps({"items": [{"name": x, "score": p(x)} for x in items]}))
 CARDS = {p.stem: json.loads(p.read_text()) for p in (ROOT / "cards").glob("*.json")}
 # what a judge carries, as semtrain stores it
 CARRIES = {"mild": {"question": "one ticket?", "sure": 0.4, "tested": "found 9 of 10 same pairs"}, "strict": {"close": 1.01}}
+CHECKED = []  # what the fake semutilsd was asked to check
 ASKED = []  # what the fake Ollama was asked to judge
 SWAP = {}   # what the fake Ollama has that the cards do not expect
 
@@ -57,6 +58,12 @@ SWAP = {}   # what the fake Ollama has that the cards do not expect
 class Span(socketserver.StreamRequestHandler):
     def handle(self):
         ask = json.loads(self.rfile.readline())
+        if "check" in ask:
+            CHECKED.append(ask["check"])
+            shown = " ".join(x for x, _ in ask["check"])
+            self.wfile.write(json.dumps({"error": "OSError in the model"} if "BADCHECK" in shown else
+                                        {"names": None if "UNCHECKED" in shown else [not x.startswith("Grafana |") for x, _ in ask["check"]]}).encode() + b"\n")
+            return
         text = ask["text"]
         if "BREAK" in text:
             self.wfile.write(b'{"error": "ValueError in the model"}\n')
@@ -313,6 +320,42 @@ class Tools(Runners):
             self.assertNotEqual(same(a), same(b))
 
 
+class Check(Runners):
+    """The checker reads the people the model found, and drops what is no name."""
+    def setUp(self):
+        CHECKED.clear()
+
+    def test_what_the_checker_calls_no_name_is_dropped(self):
+        self.assertEqual(self.sh("./pii", "Grafana asked Anna Schmidt\n")[1], b"1:15\tperson\tAnna Schmidt\tmodel\n")
+        self.assertEqual(self.sh("./pii -q", "Grafana is up\n")[0], 1)
+        self.assertEqual(len(self.sh("./pii --no-check", "Grafana asked Anna Schmidt\n")[1].splitlines()), 2)
+
+    def test_mask_hides_it_all_the_same_unless_asked(self):
+        self.assertEqual(self.sh("./pii --mask", "Grafana asked Anna Schmidt\n")[1], b"[person] asked [person]\n")
+        self.assertEqual(CHECKED, [])
+        self.assertEqual(self.sh("./pii --mask --check", "Grafana asked Anna Schmidt\n")[1], b"Grafana asked [person]\n")
+
+    def test_it_reads_the_name_marked_in_its_context(self):
+        self.sh("./pii", "we  met\nAnna Schmidt  there\n")
+        self.assertEqual(CHECKED, [[["Anna Schmidt | we met [[Anna Schmidt]] there", 0.9]]])
+
+    def test_the_context_reaches_into_the_block_before(self):
+        self.sh("./pii", "filler line\n" * 66 + "Anna Schmidt\n")
+        self.assertIn("filler line [[Anna Schmidt]]", CHECKED[-1][0][0])
+
+    def test_only_names_are_checked(self):
+        self.assertEqual(self.sh("./pii", "@anna a@example.com\n")[0], 0)
+        self.assertEqual(CHECKED, [])
+
+    def test_without_a_checker_every_name_stays(self):
+        self.assertEqual(self.sh("./pii", "Grafana UNCHECKED\n")[:2], (0, b"1:1\tperson\tGrafana\tmodel\n"))
+
+    def test_a_broken_checker_drops_nothing_and_says_so_once(self):
+        code, out, err = self.sh("./pii", ("Grafana BADCHECK" + " x" * 400 + "\n") * 2)
+        self.assertEqual((code, len(out.splitlines())), (0, 2))
+        self.assertEqual(err.count("not checked"), 1)
+
+
 class Cards(Runners):
     def tearDown(self):
         SWAP.clear()
@@ -330,7 +373,7 @@ class Cards(Runners):
     def test_the_card_names_the_versions_the_tools_run(self):
         """A new model needs new figures: measure again, then change both."""
         code = {t: (ROOT / t).read_text() for t in ("semutilsd", "semsort", "semuniq")}
-        (pii,), (semsort,), (close, _, fast) = (CARDS[t]["models"] for t in ("pii", "semsort", "semuniq"))
+        (pii, _), (semsort,), (close, _, fast) = (CARDS[t]["models"] for t in ("pii", "semsort", "semuniq"))
         self.assertIn(f'MODEL = "{pii["name"]}"', code["semutilsd"])
         self.assertIn(f'REVISION = "{pii["version"]}"', code["semutilsd"])
         self.assertIn(f'default="{semsort["name"].removesuffix(":latest")}"', code["semsort"])

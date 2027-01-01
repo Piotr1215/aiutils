@@ -5,24 +5,32 @@
   "out": "one finding a line: line:col, kind, text, who caught it; --mask prints the text itself",
   "exit": {"0": "found", "1": "nothing found", "2": "error or incomplete"},
   "models": [
-    {"role": "finds names, streets, dates and other loose forms", "name": "fastino/gliner2-privacy-filter-PII-multi", "version": "bb79244e189b0b5ae62b0abe00922b5931800864", "runner": "semutilsd", "memory": "2.3 GB RAM, no GPU", "license": "Apache-2.0"}
+    {"role": "finds names, streets, dates and other loose forms", "name": "fastino/gliner2-privacy-filter-PII-multi", "version": "bb79244e189b0b5ae62b0abe00922b5931800864", "runner": "semutilsd", "memory": "2.3 GB RAM, no GPU", "license": "Apache-2.0"},
+    {"role": "checks each name in its context, when it is installed", "name": "pii-name-ettin150", "version": "49d5cd305e6ccb0e099b8b15f6200ed7c07dd5ba26616f6f109178c1f21e9df7", "runner": "semutilsd", "memory": "0.6 GB RAM, no GPU", "license": "weights not published; base ettin-encoder-150m is MIT"}
   ],
   "harness": [
     "exact rules for e-mail, IBAN, card, IP and phone numbers",
     "checksums overrule the model on cards and IBANs: such a guess is marked disputed",
     "guesses that cannot be an e-mail or IP address are dropped",
     "long text goes to the model in overlapping windows of 800 characters",
+    "people the checker calls something else are dropped, except with --mask",
     "--mask prints nothing the model has not seen"
   ],
   "measured": [
     {"what": "found by rules alone", "result": "4 of 11 findings; one of the 11 is a ticket number, marked disputed", "on": "examples/mail.txt"},
     {"what": "real names still found at -t 0.9", "result": "23 of 24", "on": "24 mentions picked by hand in one project's docs"},
+    {"what": "names kept by the checker", "result": "137 of 139, and 183 of 219 wrong ones dropped", "on": "358 findings answered by hand, in project docs, notes, mail and commits it had not seen"},
+    {"what": "people in whole files", "result": "659 without the checker, 114 with it", "on": "75 Markdown files of two projects and a notes folder"},
+    {"what": "names the first model spots", "result": "89 to 93%", "on": "novels, tweets and German news with every name marked; usernames left out"},
     {"what": "time", "result": "0.1 s warm, 6 s on first use; 114 KB in 24 s", "on": "a laptop CPU, 8 threads"}
   ],
   "weak": [
-    "calls product and project names people: 323 'people' in one project's docs at the default -t 0.5, 217 at -t 0.9",
+    "without the checker it calls product and project names people: 323 'people' in one project's docs at the default -t 0.5, 217 at -t 0.9",
     "-t 0.9 misses the street in examples/mail.txt",
-    "missed a first name in a short German sentence"
+    "missed a first name in a short German sentence",
+    "the checker still lets product names through in a short sentence, such as 'Deploy Argo with Popeye'"
   ],
-  "unmeasured": ["how much it misses on a labelled test set; do not take exit 1 as proof that a text is clean"]
+  "unmeasured": [
+    "how much it misses on kinds other than people; do not take exit 1 as proof that a text is clean"
+  ]
 }

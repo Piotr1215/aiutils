@@ -27,6 +27,14 @@ Neither side is enough. In `examples/mail.txt` the rules find 4 of 10 items, the
 
 `pii` misses things. Read the text yourself before you publish it.
 
+## The checker
+
+The model behind `pii` takes `leader`, `argocd` and `CLAUDE.md` for people. A checker, a second model of 150M parameters, reads each name in its context and drops what is none. In 75 files of two projects and a notes folder, 659 people became 114, and one real name was among the dropped ones. On 358 findings answered by hand it kept 137 of 139 names and dropped 183 of 219 wrong ones.
+
+It can only drop, so it finds no name the first model missed. On open test sets that one spots 89 to 93% of the names. `--mask` leaves the checker out, because there a lost name costs more than a word hidden for nothing. `--mask --check` brings it in, and `--no-check` leaves it out everywhere.
+
+Its weights are not published yet. `pii` uses the checker in `~/.local/share/semutils/checker` and works without one.
+
 ## Teach semuniq
 
 The small judge behind `--fast` is trained on pairs of lines with an answer each, so it can learn another idea of "the same" from yours. The command and its flags stay as they are.

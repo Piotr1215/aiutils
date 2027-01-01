@@ -6,9 +6,13 @@
 """semutilsd: runs the models Ollama cannot, the ones that point at places in a
 text. Answers on a socket only this user can open, on the CPU, and exits after
 an idle minute, which gives its memory back (SEMUTILS_IDLE sets the seconds).
-It writes no input to its log."""
+It writes no input to its log.
+
+A second model checks the names the first one guesses, when there is one in
+~/.local/share/semutils/checker (SEMUTILS_CHECKER names another folder)."""
 import fcntl
 import json
+import math
 import os
 import pathlib
 import socket
@@ -17,6 +21,8 @@ import sys
 os.environ.update(HF_HUB_OFFLINE="1", CUDA_VISIBLE_DEVICES="", TOKENIZERS_PARALLELISM="false")
 MODEL = "fastino/gliner2-privacy-filter-PII-multi"
 REVISION = "bb79244e189b0b5ae62b0abe00922b5931800864"
+SHARE = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share")
+CHECKER = pathlib.Path(os.environ.get("SEMUTILS_CHECKER") or SHARE / "semutils/checker")
 IDLE = float(os.environ.get("SEMUTILS_IDLE", 60))
 
 
@@ -37,6 +43,30 @@ def spans(gliner, ask):
     return sorted([x["start"], x["end"], label, round(x["confidence"], 3)] for label, xs in got.items() for x in xs)
 
 
+def check(loaded, guesses):
+    """For each (guess in its context, how sure the first model was): is it a
+    name? None without a checker. semutils.json, beside its weights, holds how
+    much the first model's certainty counts and the cutoff."""
+    if not (CHECKER / "semutils.json").exists():
+        return None
+    import torch
+    if not loaded:
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+        loaded.update(json.loads((CHECKER / "semutils.json").read_text()), tok=AutoTokenizer.from_pretrained(CHECKER),
+                      net=AutoModelForSequenceClassification.from_pretrained(CHECKER, dtype=torch.float32).eval())
+    out = [False] * len(guesses)
+    order = sorted(range(len(guesses)), key=lambda i: len(guesses[i][0]))
+    with torch.inference_mode():
+        for at in range(0, len(order), 16):
+            part = order[at:at + 16]
+            no, yes = loaded["net"](**loaded["tok"]([guesses[i][0] for i in part], truncation=True, max_length=192,
+                                                    padding=True, return_tensors="pt")).logits.T.tolist()
+            for i, n, y in zip(part, no, yes):
+                p = min(max(guesses[i][1], 1e-5), 1 - 1e-5)
+                out[i] = y - n + loaded["weight"] * math.log(p / (1 - p)) >= loaded["cutoff"]
+    return out
+
+
 def main():
     path = pathlib.Path(sys.argv[1])
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -45,7 +75,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return   # another one is already loading or running
-    gliner = load()
+    gliner, checker = load(), {}
     path.unlink(missing_ok=True)
     os.umask(0o177)
     with socket.socket(socket.AF_UNIX) as server:
@@ -62,7 +92,8 @@ def main():
                 try:
                     with conn.makefile("rw", encoding="utf-8") as f:
                         try:
-                            answer = {"spans": spans(gliner, json.loads(f.readline()))}
+                            ask = json.loads(f.readline())
+                            answer = {"names": check(checker, ask["check"])} if "check" in ask else {"spans": spans(gliner, ask)}
                         except Exception as e:   # one bad request must not end the server
                             answer = {"error": f"{type(e).__name__} in the model"}
                         f.write(json.dumps(answer) + "\n")
