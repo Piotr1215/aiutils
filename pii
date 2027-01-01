@@ -13,7 +13,8 @@ covers those too. Nothing leaves this machine.
 The model takes product and project names for people. A second small model, the
 checker, reads each name in its context and drops those, when it is installed.
 It also drops one or two real names in a hundred, so --mask hides what it would
-drop, unless you add --check.
+drop, unless you add --check. --ask prints the names with their context for
+semlabel and piitrain, which teach the checker your text.
 
 Exit: 0 found, 1 nothing found, 2 error. Without the model, the rules' findings
 still print and the exit is 2; --mask then stops instead of printing text that
@@ -40,13 +41,18 @@ WORD = re.compile(r"[^\W\d_]{2,}")
 SIDE = 150   # characters the checker reads on each side of a name, as in its training
 
 
+def people(text, before, guessed):
+    """The guesses the checker can judge, and each as it reads them: the name, then the name marked in its context."""
+    ask = [g for g in guessed if g[2] == "person" and text[g[0]] != "@" and WORD.search(text[g[0]:g[1]])]
+    flat = lambda t: " ".join(t.split())
+    return ask, [(f"{flat(text[s:e])} | {flat((before + text[:s])[-SIDE:])} [[{flat(text[s:e])}]] {flat(text[e:e + SIDE])}", p) for s, e, _, p in ask]
+
+
 def checked(text, before, guessed):
     """guessed without the people that the checker takes for something else."""
-    ask = [g for g in guessed if g[2] == "person" and text[g[0]] != "@" and WORD.search(text[g[0]:g[1]])]
+    ask, shown = people(text, before, guessed)
     if not ask:
         return guessed
-    flat = lambda t: " ".join(t.split())
-    shown = [(f"{flat(text[s:e])} | {flat((before + text[:s])[-SIDE:])} [[{flat(text[s:e])}]] {flat(text[e:e + SIDE])}", p) for s, e, _, p in ask]
     names = model.names(shown)
     wrong = {g for g, name in zip(ask, names) if not name} if names is not None else set()
     return [g for g in guessed if g not in wrong]
@@ -84,6 +90,25 @@ def masked(text, spans):
     return "".join(out) + text[at:]
 
 
+def ask(a):
+    """--ask: answer, p, file and context of each guessed name, with tabs between, for semlabel and piitrain."""
+    seen = set()
+    for name, fd in shell.inputs(a.files):
+        before = ""
+        for text in shell.blocks(fd):
+            guessed = [(s, e, "person", p) for s, e, _, p in model.spans(text, [KINDS["person"]], a.min_p)]
+            exact = rules.find(text, KINDS)
+            guessed = [g for g in unmasked(text, guessed) if not any(s <= g[0] and g[1] <= e for s, e, _ in exact)]
+            for shown, p in people(text, before, guessed)[1]:
+                if shown not in seen:
+                    seen.add(shown)
+                    row = f"?\t{p}\t{' '.join(name.split())}\t{shown}\n"
+                    sys.stdout.buffer.write(row.encode("utf-8", "replace"))
+            sys.stdout.flush()
+            before = (before + text)[-SIDE:]
+    return shell.FOUND if seen else shell.NONE
+
+
 def main():
     ap = argparse.ArgumentParser(prog="pii", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", metavar="FILE")
@@ -94,6 +119,7 @@ def main():
     ap.add_argument("--mask", action="store_true", help="print the text with each finding replaced by its [kind]")
     ap.add_argument("--diff", action="store_true", help="only findings that one side missed")
     ap.add_argument("--check", action=argparse.BooleanOptionalAction, help="drop names the checker calls something else (default: yes, and no with --mask)")
+    ap.add_argument("--ask", action="store_true", help="print each name the model guesses, in its context, for semlabel to answer")
     ap.add_argument("--rules", action="store_true", help="exact rules alone, no model")
     ap.add_argument("--card", action="store_true", help="print what the model and this command can do, as measured; with -j as JSON")
     a = ap.parse_args()
@@ -101,6 +127,8 @@ def main():
     if unknown := set(kinds) - set(KINDS):
         ap.error(f"unknown kind: {', '.join(sorted(unknown))}")
     labels = {KINDS[k]: k for k in kinds}
+    if a.ask:
+        return ask(a)
     check = not a.mask if a.check is None else a.check
     broken, found = None, False
     for name, fd in shell.inputs(a.files):

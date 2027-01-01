@@ -35,6 +35,16 @@ It can only drop, so it finds no name the first model missed. On open test sets 
 
 Its weights are not published yet. `pii` uses the checker in `~/.local/share/semutils/checker` and works without one.
 
+Your text has names and products of its own, so teach it yours:
+
+```bash
+pii --ask notes/*.md | shuf -n 300 > names.tsv   # the guesses, each in its context
+semlabel names.tsv                               # you answer: a name or not, one key each
+piitrain names.tsv                               # learns from it, and shows before and after
+```
+
+On one laptop, 541 answers from notes, mail and commits took 20 seconds to learn. On 271 others, from sources it had not read, 5 wrong names were left where the checker had left 26, and it kept 143 of 145 names instead of 144. It fits the text it learned from: on novels, tweets and news the copy drops more wrong names and loses 1 or 2 more real ones in a hundred. With 100 answers the gain was smaller and still there in five splits of five. Your copy goes to `checker-own`. Remove that folder to go back. It has learned from your text, so share it only if you would share the text.
+
 ## Teach semuniq
 
 The small judge behind `--fast` is trained on pairs of lines with an answer each, so it can learn another idea of "the same" from yours. The command and its flags stay as they are.
@@ -132,7 +142,7 @@ Do not expect better answers from a strong model. In twelve runs on a made-up lo
 - Input is files or stdin, `-` is stdin. `tail -f log | pii` works.
 - Results go to stdout, notes to stderr. Exit 2 means the answer is incomplete.
 - A command picks, orders, marks or masks your text. It never adds words of its own.
-- No command changes your files, except `semlabel`, which writes the answers into the file you name.
+- No command changes your files, except `semlabel`, which writes the answers into the file you name. `piitrain` writes its model to `~/.local/share/semutils`.
 - Input goes to a socket only you can open, or to the Ollama that `OLLAMA_HOST` names.
 - `semutilsd` starts on first use and exits after an idle minute. `SEMUTILS_IDLE` sets the seconds.
 
@@ -143,10 +153,10 @@ Needs Python 3.12, `uv`, Ollama and [classif](https://github.com/Piotr1215/class
 ```bash
 ollama pull embeddinggemma
 uvx --from huggingface_hub hf download fastino/gliner2-privacy-filter-PII-multi --revision bb79244e189b0b5ae62b0abe00922b5931800864
-ln -s "$PWD/pii" "$PWD"/sem* ~/.local/bin/
+ln -s "$PWD"/pii* "$PWD"/sem* ~/.local/bin/
 ```
 
-`sempairs` also needs `ollama pull gemma4:e4b`. `semtrain` needs an NVIDIA card with 4 GB free and `ollama pull qwen3:0.6b`. Its libraries and the model it starts from are fetched on the first run and take 8 GB of disk.
+`sempairs` also needs `ollama pull gemma4:e4b`. `piitrain` runs best on an NVIDIA card with 3 GB free. `semtrain` needs an NVIDIA card with 4 GB free and `ollama pull qwen3:0.6b`. Its libraries and the model it starts from are fetched on the first run and take 8 GB of disk.
 
 Tests need no model: `python3 -m unittest discover -s tests`
 

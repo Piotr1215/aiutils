@@ -343,6 +343,14 @@ class Check(Runners):
         self.sh("./pii", "filler line\n" * 66 + "Anna Schmidt\n")
         self.assertIn("filler line [[Anna Schmidt]]", CHECKED[-1][0][0])
 
+    def test_ask_prints_what_the_checker_would_read(self):
+        text = "Grafana asked  Anna Schmidt\n030 1234567 a@example.com\n"
+        want = "?\t0.9\t-\tGrafana |  [[Grafana]] asked Anna Schmidt 030 1234567 a@example.com\n"
+        code, out, _ = self.sh("./pii --ask", text)
+        self.assertEqual((code, out.decode().splitlines(True)[1 - out.startswith(b"?\t0.9\t-\tGraf")]), (0, want))
+        self.assertEqual((len(out.splitlines()), CHECKED), (2, []))
+        self.assertEqual(self.sh("./pii --ask", "nothing\n")[:2], (1, b""))
+
     def test_only_names_are_checked(self):
         self.assertEqual(self.sh("./pii", "@anna a@example.com\n")[0], 0)
         self.assertEqual(CHECKED, [])

@@ -1,0 +1,179 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = "==3.12.*"
+# dependencies = ["torch==2.8.0", "transformers==4.57.6"]
+# ///
+"""piitrain: teach the checker of pii which names in your text are people.
+
+    pii --ask notes/*.md | shuf -n 200 > names.tsv   # the names pii guesses, each in its context
+    semlabel names.tsv                               # you answer: a name or not, one key each
+    piitrain names.tsv                               # learns from it, and shows before and after
+
+Starts from the checker in ~/.local/share/semutils/checker and writes your copy
+to checker-own beside it, which pii uses from then on. A third of the answers,
+from files it does not learn from when there are several, is the test. When your
+copy does no better there, nothing is written. Remove checker-own to go back.
+
+Takes seconds on an NVIDIA card with 3 GB free, minutes without one. Nothing
+leaves this machine. Your copy has learned from your text: do not upload or
+share it unless you would share the text.
+
+Exit: 0, 1 when your copy is no better, 2 on error."""
+import argparse
+import hashlib
+import json
+import math
+import os
+import pathlib
+import random
+import shutil
+import sys
+import tempfile
+
+import shell
+
+EPOCHS, RATE, BATCH, SEED = 3, 2e-5, 16, 42
+ROWS = 400   # a short list is read more than once
+KEEP = 0.98  # of the names in the test that the cutoff must keep
+LEAST = 15   # names, and others, that the test needs at least
+
+
+def note(message):
+    shell.note("piitrain", message)
+
+
+def read(path):
+    """[(text, p, is it a name, file)] of the answered lines."""
+    out = []
+    for n, x in enumerate(pathlib.Path(path).read_text().splitlines(), 1):
+        cells = x.split("\t")
+        if n == 1 and cells[0] == "answer" or not x.strip():
+            continue
+        if len(cells) != 4 or cells[0] not in ("name", "other", "?"):
+            raise RuntimeError(f"{path}:{n}: want answer (name, other or ?), p, file, context with tabs between")
+        if cells[0] != "?":
+            out.append((cells[3], float(cells[1]), cells[0] == "name", cells[2]))
+    if not out:
+        raise RuntimeError(f"{path}: no line has an answer yet, semlabel asks for them")
+    return out
+
+
+def split(rows, seed=SEED):
+    """(learn, test): whole files go to the test until it has a third, or single lines when one file has most."""
+    rng, files = random.Random(seed), {}
+    for r in rows:
+        files.setdefault(r[3], []).append(r)
+    groups = list(files.values()) if max(map(len, files.values())) <= len(rows) / 3 else [[r] for r in rows]
+    rng.shuffle(groups)
+    learn, test = [], []
+    for g in groups:
+        (test if len(test) < len(rows) / 3 else learn).extend(g)
+    for part, what in ((learn, "to learn from"), (test, "in the test")):
+        for word, want in (("name", True), ("other", False)):
+            if (have := sum(r[2] == want for r in part)) < LEAST:
+                raise RuntimeError(f"too few answers: {have} lines {what} say {word}, {LEAST} are needed. Answer more with semlabel")
+    return learn, test
+
+
+def auc(scored):
+    """How often a name scores above another: 1 is always, 0.5 a guess."""
+    yes, no = [s for s, y in scored if y], [s for s, y in scored if not y]
+    return sum((a > b) + (a == b) / 2 for a in yes for b in no) / (len(yes) * len(no))
+
+
+def cutoff(scored, shipped):
+    """The shipped cutoff, or a lower one when that loses more than 2% of the names."""
+    yes = sorted(s for s, y in scored if y)
+    return min(shipped, math.floor(yes[int(len(yes) * (1 - KEEP))] * 1000) / 1000)
+
+
+def result(scored, cut):
+    yes, no = [s for s, y in scored if y], [s for s, y in scored if not y]
+    return f"keeps {sum(s >= cut for s in yes)} of {len(yes)} names, drops {sum(s < cut for s in no)} of {len(no)} others"
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="piitrain", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("names", metavar="NAMES", help="the file from pii --ask, answered")
+    a = ap.parse_args()
+    learn, test = split(read(a.names))
+    share = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share") / "semutils"
+    base, own = share / "checker", share / "checker-own"
+    if not (base / "semutils.json").exists():
+        raise RuntimeError(f"no checker in {base} to start from")
+    card = json.loads((base / "semutils.json").read_text())
+
+    os.environ.update(HF_HUB_OFFLINE="1", TOKENIZERS_PARALLELISM="false")
+    import torch
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    from transformers.utils import logging
+    logging.set_verbosity_error()
+    logging.disable_progress_bar()
+    device = "cuda" if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 3 * 2**30 else "cpu"
+    if device == "cpu":
+        note("no NVIDIA card with 3 GB free, so this takes minutes")
+    torch.manual_seed(SEED)
+    tok = AutoTokenizer.from_pretrained(base)
+    net = AutoModelForSequenceClassification.from_pretrained(base, dtype=torch.float32, reference_compile=False).to(device)
+
+    def logits(rows):
+        return net(**tok([r[0] for r in rows], truncation=True, max_length=192, padding=True, return_tensors="pt").to(device)).logits.float()
+
+    def scored():
+        net.eval()
+        out = []
+        with torch.inference_mode():
+            for at in range(0, len(test), 32):
+                part = test[at:at + 32]
+                for (_, p, y, _), (no, yes) in zip(part, logits(part).tolist()):
+                    p = min(max(p, 1e-5), 1 - 1e-5)
+                    out.append((yes - no + card["weight"] * math.log(p / (1 - p)), y))
+        return out
+
+    before = scored()
+    lessons = learn * max(1, ROWS // len(learn))
+    steps = EPOCHS * math.ceil(len(lessons) / BATCH)
+    opt = torch.optim.AdamW(net.parameters(), lr=RATE, weight_decay=0.01)
+    warm = max(1, steps // 10)
+    pace = torch.optim.lr_scheduler.LambdaLR(opt, lambda n: n / warm if n < warm else (1 + math.cos(math.pi * (n - warm) / max(1, steps - warm))) / 2)
+    rng = random.Random(SEED)
+    net.train()
+    for _ in range(EPOCHS):
+        rng.shuffle(lessons)
+        for at in range(0, len(lessons), BATCH):
+            part = lessons[at:at + BATCH]
+            with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+                got = logits(part)
+            torch.nn.functional.cross_entropy(got, torch.tensor([int(r[2]) for r in part], device=device)).backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            pace.step()
+            opt.zero_grad(set_to_none=True)
+    after = scored()
+    cut = cutoff(after, card["cutoff"])
+    print(f"learned from {len(learn)} answers, tested on {len(test)} others")
+    print(f"before  {result(before, card['cutoff'])}  ({auc(before):.3f})")
+    print(f"after   {result(after, cut)}  ({auc(after):.3f})")
+    if auc(after) <= auc(before):
+        note("your copy tells names apart no better than before, so nothing is written. More answers may help")
+        return shell.NONE
+    new = pathlib.Path(tempfile.mkdtemp(dir=share, prefix=".checker-own."))   # readable by this user alone
+    try:
+        net.save_pretrained(new)
+        tok.save_pretrained(new)
+        version = hashlib.sha256((new / "model.safetensors").read_bytes()).hexdigest()
+        (new / "semutils.json").write_text(json.dumps({**card, "name": card["name"] + ", taught here", "version": version, "cutoff": cut,
+                                                       "learned_from": f"{len(learn)} answers", "tested": result(after, cut)}) + "\n")
+        if own.exists():
+            shutil.rmtree(own)
+        new.rename(own)
+    except BaseException:
+        shutil.rmtree(new, ignore_errors=True)
+        raise
+    print(f"pii now uses {own}")
+    print("It has learned from your text: do not upload or share it.")
+    return shell.FOUND
+
+
+if __name__ == "__main__":
+    shell.run("piitrain", main)

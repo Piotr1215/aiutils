@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = "==3.12.*"
-# dependencies = ["gliner2[local]==2.2.2", "torch==2.7.0", "transformers>=5,<6"]
+# dependencies = ["gliner2[local]==2.2.2", "torch==2.7.0", "transformers==5.27.1"]
 # ///
 """semutilsd: runs the models Ollama cannot, the ones that point at places in a
 text. Answers on a socket only this user can open, on the CPU, and exits after
@@ -9,7 +9,8 @@ an idle minute, which gives its memory back (SEMUTILS_IDLE sets the seconds).
 It writes no input to its log.
 
 A second model checks the names the first one guesses, when there is one in
-~/.local/share/semutils/checker (SEMUTILS_CHECKER names another folder)."""
+~/.local/share/semutils: checker-own, which piitrain writes, else checker.
+SEMUTILS_CHECKER names another folder."""
 import fcntl
 import json
 import math
@@ -22,7 +23,7 @@ os.environ.update(HF_HUB_OFFLINE="1", CUDA_VISIBLE_DEVICES="", TOKENIZERS_PARALL
 MODEL = "fastino/gliner2-privacy-filter-PII-multi"
 REVISION = "bb79244e189b0b5ae62b0abe00922b5931800864"
 SHARE = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share")
-CHECKER = pathlib.Path(os.environ.get("SEMUTILS_CHECKER") or SHARE / "semutils/checker")
+CHECKERS = [pathlib.Path(p)] if (p := os.environ.get("SEMUTILS_CHECKER")) else [SHARE / "semutils/checker-own", SHARE / "semutils/checker"]
 IDLE = float(os.environ.get("SEMUTILS_IDLE", 60))
 
 
@@ -47,13 +48,15 @@ def check(loaded, guesses):
     """For each (guess in its context, how sure the first model was): is it a
     name? None without a checker. semutils.json, beside its weights, holds how
     much the first model's certainty counts and the cutoff."""
-    if not (CHECKER / "semutils.json").exists():
+    card = next((c / "semutils.json" for c in CHECKERS if (c / "semutils.json").exists()), None)
+    if card is None:
         return None
     import torch
-    if not loaded:
+    stamp = (str(card), card.stat().st_mtime_ns)   # piitrain may have written a new one since
+    if loaded.get("stamp") != stamp:
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
-        loaded.update(json.loads((CHECKER / "semutils.json").read_text()), tok=AutoTokenizer.from_pretrained(CHECKER),
-                      net=AutoModelForSequenceClassification.from_pretrained(CHECKER, dtype=torch.float32).eval())
+        loaded.update(json.loads(card.read_text()), tok=AutoTokenizer.from_pretrained(card.parent),
+                      net=AutoModelForSequenceClassification.from_pretrained(card.parent, dtype=torch.float32).eval(), stamp=stamp)
     out = [False] * len(guesses)
     order = sorted(range(len(guesses)), key=lambda i: len(guesses[i][0]))
     with torch.inference_mode():

@@ -21,7 +21,7 @@ ROWS = ["?\t0.43\ttrain\t-\tdisk full on a\tquota exceeded on a",
         "same\t0.93\ttest\t-\tdb down\tdb unreachable"]
 
 
-class Label(unittest.TestCase):
+class Runs(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
@@ -73,6 +73,8 @@ class Label(unittest.TestCase):
         os.close(fd)
         return os.waitstatus_to_exitcode(status), out.decode()
 
+
+class Label(Runs):
     def test_list_has_the_open_pairs_with_their_line_in_the_file(self):
         code, out, err = self.run_("-l")
         self.assertEqual((code, err), (0, ""))
@@ -158,6 +160,31 @@ class Label(unittest.TestCase):
         self.run_("-s", text="2 same\n3 different\n4 same\n5 different\n6 same\n7 different\n")
         sets, _ = train.read(self.file)
         self.assertEqual({s: [same for *_, same in rows] for s, rows in sets.items()}, {s: [True, False] for s in ("train", "check", "test")})
+
+
+class Names(Runs):
+    """The same on a file from pii --ask, with one name on a line."""
+    def setUp(self):
+        super().setUp()
+        self.file.write_text("answer\tp\tfile\tcontext\n?\t0.9\ta.md\tAnna | met [[Anna]] there\n?\t0.7\ta.md\tArgo | run [[Argo]] now\n")
+
+    def test_keys(self):
+        code, screen = self.typed("no")
+        self.assertEqual((code, self.answers()), (0, ["name", "other"]))
+        self.assertIn("met [[Anna]] there", screen)
+        self.assertIn("n name   o other", screen)
+
+    def test_list_and_set(self):
+        out = self.run_("-l")[1]
+        self.assertEqual(out.splitlines()[0], "2\t?\tAnna | met [[Anna]] there")
+        self.assertEqual(self.run_("-s", text=out.replace("?", "name"))[:2], (0, "2 answered, 0 open\n"))
+        self.assertEqual(self.run_("-s", text="3 other\n")[0], 0)
+        self.assertEqual(self.answers(), ["name", "other"])
+
+    def test_answers_of_pairs_are_refused(self):
+        code, _, err = self.run_("-s", text="2 same\n")
+        self.assertEqual((code, self.answers()), (2, ["?", "?"]))
+        self.assertIn("name, other or ?", err)
 
 
 if __name__ == "__main__":

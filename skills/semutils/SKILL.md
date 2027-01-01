@@ -53,6 +53,7 @@ printf '14 same\n31 different\n' | semlabel -s pairs.tsv   # by line number, sav
 - `classif -p "question"` prints its input when the answer is yes and nothing when it is no.
 - `pii` misses a name now and then. Exit 1 does not prove that a text is clean.
 - With a checker installed, `pii` drops product and project names it took for people. `--no-check` shows them all, and `--mask` hides them all unless you add `--check`.
+- `pii --ask FILE > names.tsv`, then `semlabel` and `piitrain names.tsv`, teach the checker which names in the user's text are people. `semlabel -l` and `-s` let you answer as a program. The copy has learned from that text: never upload it.
 - `semuniq --card`, `semsort --card` and `pii --card` print what was measured and where each is weak.
 
 ## Privacy

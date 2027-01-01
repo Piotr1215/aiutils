@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""semlabel: answer the pairs that sempairs left open, one at a time.
+"""semlabel: answer the pairs that sempairs left open, or the names of pii --ask, one at a time.
 
     semlabel pairs.tsv                          # you: one pair, one key, saved at once
     semlabel -l pairs.tsv | head -20            # a program: open pairs as line number, answer, line A, line B
@@ -10,6 +10,9 @@ Changes only the first column of PAIRS, to same, different or ?. Without -l and
 -s it shows each open pair on the terminal. Your answers are the definition
 semtrain learns, so decide first what makes two lines the same, and keep to it.
 Pairs that say ? are not learned.
+
+A file from pii --ask has one name on a line, in its context, and its answers
+are name, other or ?. Everything else works the same.
 
 -s takes same, different or ? after the line number. When the two lines follow,
 as -l prints them, they must be the ones in the file. One bad line, and
@@ -28,27 +31,29 @@ import tty
 
 import shell
 
-ANSWERS = ("same", "different", "?")
-KEYS = {"s": "same", "d": "different", "?": "?"}
-HELP = "s same   d different   ? leave out   space next   u back   q quit"
+# by the number of cells: pairs from sempairs, names from pii --ask
+KEYS = {6: {"s": "same", "d": "different", "?": "?"}, 4: {"n": "name", "o": "other", "?": "?"}}
+SHOWN = {6: 4, 4: 3}   # the first cell that is text of the user
+WANT = {6: "answer (same, different or ?), p, set, from, line A, line B", 4: "answer (name, other or ?), p, file, context"}
 
 
 def read(path):
-    """The lines of the file, and {line number: its six cells}."""
+    """The lines of the file, and {line number: its cells}, six of a pair or four of a name."""
     lines = path.read_bytes().decode("utf-8", "surrogateescape").split("\n")
     rows = {}
     for n, x in enumerate(lines, 1):
         cells = x.split("\t")
         if n == 1 and cells[0] == "answer" or not x.strip():
             continue
-        if len(cells) != 6 or cells[0] not in ANSWERS:
-            raise RuntimeError(f"{path}:{n}: want answer (same, different or ?), p, set, from, line A, line B with tabs between")
+        kind = len(next(iter(rows.values()), cells))
+        if len(cells) != kind or kind not in KEYS or cells[0] not in KEYS[kind].values():
+            raise RuntimeError(f"{path}:{n}: want {WANT.get(kind, WANT[6])} with tabs between")
         rows[n] = cells
     return lines, rows
 
 
 def save(path, answers):
-    """Write {line number: (answer, line A, line B)} into the file as it is now,
+    """Write {line number: (answer, its text)} into the file as it is now,
     which someone else may have changed since. The file is replaced in one
     step, so stopping halfway loses nothing."""
     path = path.resolve()   # a link stays a link
@@ -56,7 +61,7 @@ def save(path, answers):
     for n, (word, *pair) in answers.items():
         if n not in rows:
             raise RuntimeError(f"{path}:{n}: no pair on this line")
-        if pair != rows[n][4:]:
+        if pair != rows[n][SHOWN[len(rows[n])]:]:
             raise RuntimeError(f"{path}:{n}: another pair is on this line now, nothing changed")
         lines[n - 1] = "\t".join([word, *rows[n][1:]])
     fd, new = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
@@ -71,22 +76,24 @@ def save(path, answers):
 
 
 def told(stream, rows):
-    """{line number: (answer, line A, line B)} from lines like "14 same"."""
-    out = {}
+    """{line number: (answer, its text)} from lines like "14 same"."""
+    kind, out = len(next(iter(rows.values()))) if rows else 6, {}
+    *words, _ = KEYS[kind].values()
     for x in stream.read().decode("utf-8", "surrogateescape").split("\n"):
         if not x.strip():
             continue
         cells = x.split("\t")
-        if len(cells) != 4:   # not as -l prints it
+        listed = 2 + kind - SHOWN[kind]   # cells in a line of -l
+        if len(cells) != listed:
             cells = x.split()
-        if len(cells) not in (2, 4) or not cells[0].isdecimal() or cells[1] not in ANSWERS:
-            raise RuntimeError(f"want a line number and same, different or ?, nothing changed: {x[:60]}")
+        if len(cells) not in (2, listed) or not cells[0].isdecimal() or cells[1] not in KEYS[kind].values():
+            raise RuntimeError(f"want a line number and {', '.join(words)} or ?, nothing changed: {x[:60]}")
         n, word, *pair = int(cells[0]), *cells[1:]
         if n not in rows:
             raise RuntimeError(f"no pair on line {n}, nothing changed")
         if n in out:
             raise RuntimeError(f"line {n} has two answers, nothing changed")
-        out[n] = (word, *(pair or rows[n][4:]))
+        out[n] = (word, *(pair or rows[n][SHOWN[kind]:]))
     return out
 
 
@@ -94,10 +101,15 @@ def screen(path, n, cells, at, total):
     """One pair, as the terminal shows it, folded to its width."""
     width = max(20, min(shutil.get_terminal_size().columns, 100))
     # a log line can hold codes that would move the cursor or clear the screen
-    a, b = ("".join(c if c.isprintable() else "·" for c in x) for x in cells[4:])
-    a, b = (textwrap.fill(f"{name}   {x}", width, subsequent_indent="    ", break_on_hyphens=False) for name, x in (("A", a), ("B", b)))
+    shown = ["".join(c if c.isprintable() else "·" for c in x) for x in cells[SHOWN[len(cells)]:]]
+    keys = "   ".join(f"{k} {word}" for k, word in KEYS[len(cells)].items() if k != "?") + "   ? leave out   space next   u back   q quit"
+    if len(cells) == 4:
+        name, _, context = shown[0].partition(" | ")
+        return "\n\n".join([f"name {at} of {total}, {path.name} line {n}", name, textwrap.fill(context, width, break_on_hyphens=False),
+                            f"now: {cells[0]}   pii's first model is {cells[1]} sure   from {cells[2]}", keys])
+    a, b = (textwrap.fill(f"{name}   {x}", width, subsequent_indent="    ", break_on_hyphens=False) for name, x in zip("AB", shown))
     guess = f"classif's yes: {cells[1]}" if cells[1] else "no answer from classif"
-    return "\n\n".join([f"pair {at} of {total}, {path.name} line {n}", a, b, f"now: {cells[0]}   {guess}", HELP])
+    return "\n\n".join([f"pair {at} of {total}, {path.name} line {n}", a, b, f"now: {cells[0]}   {guess}", keys])
 
 
 def ask(path, todo):
@@ -112,12 +124,13 @@ def ask(path, todo):
             if n not in rows:
                 raise RuntimeError(f"{path}: the file has changed, start again")
             print("\033[H\033[2J" + screen(path, n, rows[n], i + 1, len(todo)), flush=True)
-            while (key := os.read(fd, 1).decode("latin-1")) not in (*KEYS, " ", "\n", "u", "q", ""):
+            keys = KEYS[len(rows[n])]
+            while (key := os.read(fd, 1).decode("latin-1")) not in (*keys, " ", "\n", "u", "q", ""):
                 pass
             if key in ("q", ""):
                 break
-            if key in KEYS:
-                save(path, {n: (KEYS[key], *rows[n][4:])})
+            if key in keys:
+                save(path, {n: (keys[key], *rows[n][SHOWN[len(rows[n])]:])})
                 answered.add(n)
             i = max(0, i - 1) if key == "u" else i + 1
         return len(answered)
@@ -127,7 +140,7 @@ def ask(path, todo):
 
 def main():
     ap = argparse.ArgumentParser(prog="semlabel", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("pairs", metavar="PAIRS", type=pathlib.Path, help="the file from sempairs")
+    ap.add_argument("pairs", metavar="PAIRS", type=pathlib.Path, help="the file from sempairs or pii --ask")
     ap.add_argument("-a", "--all", action="store_true", help="also the pairs that have an answer, to check them")
     how = ap.add_mutually_exclusive_group()
     how.add_argument("-l", "--list", action="store_true", help="print the pairs and ask nothing")
@@ -145,7 +158,7 @@ def main():
     todo = [n for n, cells in rows.items() if a.all or cells[0] == "?"]
     if a.list:
         for n in todo:
-            sys.stdout.buffer.write("\t".join([str(n), rows[n][0], *rows[n][4:]]).encode("utf-8", "surrogateescape") + b"\n")
+            sys.stdout.buffer.write("\t".join([str(n), rows[n][0], *rows[n][SHOWN[len(rows[n])]:]]).encode("utf-8", "surrogateescape") + b"\n")
         return shell.FOUND if todo else shell.NONE
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise RuntimeError("no terminal: use -l to list the open pairs and -s to answer them")
